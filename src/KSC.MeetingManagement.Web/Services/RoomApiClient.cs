@@ -12,7 +12,9 @@ public sealed record TranscriptSegmentDto(TimeSpan Start, TimeSpan End, string T
 public sealed record MeetingTranscriptDto(Guid MeetingId, string Language, DateTimeOffset GeneratedAtUtc,
     IReadOnlyList<TranscriptSegmentDto> Segments, string Text);
 
-public sealed record JoinRoomDto(string ServerUrl, string Token, string Room, string Role, DateTimeOffset ExpiresAtUtc, string PresenterIdentity, IceServerDto[]? IceServers);
+public sealed record RoomChatMessageDto(Guid Id, long Sequence, Guid SenderUserId, string? Text, DateTimeOffset SentAtUtc, string Status);
+
+public sealed record JoinRoomDto(string ServerUrl, string Token, string Room, string Role, DateTimeOffset ExpiresAtUtc, string PresenterIdentity, IceServerDto[]? IceServers, bool CanManageRoom = false, string[]? RoomManagerIdentities = null, string[]? WhiteboardEditorIdentities = null, bool MicrophonePermissionGranted = false, bool ScreenSharePermissionGranted = false, bool FileSharePermissionGranted = false, string[]? FileShareIdentities = null);
 
 public enum JoinOutcome
 {
@@ -49,6 +51,59 @@ public sealed class RoomApiClient(IHttpClientFactory httpClientFactory)
     {
         Converters = { new JsonStringEnumConverter() },
     };
+
+    public async Task<(IReadOnlyList<RoomChatMessageDto> Messages, string? Error)> ListChatMessagesAsync(
+        Guid meetingId, long afterSequence, CancellationToken cancellationToken)
+    {
+        try
+        {
+            var uri = new Uri($"api/v1/meetings/{meetingId}/chat?afterSequence={Math.Max(0, afterSequence)}&take=100", UriKind.Relative);
+            using var response = await httpClientFactory.CreateClient(ApiMeetingCalendarDataProvider.ClientName).GetAsync(uri, cancellationToken);
+            if (response.IsSuccessStatusCode)
+            {
+                var messages = await response.Content.ReadFromJsonAsync<RoomChatMessageDto[]>(Json, cancellationToken);
+                return (messages ?? [], null);
+            }
+
+            return ([], response.StatusCode switch
+            {
+                HttpStatusCode.Forbidden or HttpStatusCode.Unauthorized => "شما اجازهٔ مشاهدهٔ گفت‌وگوی این جلسه را ندارید.",
+                HttpStatusCode.NotFound => "جلسه یا گفت‌وگوی آن پیدا نشد.",
+                _ => "دریافت پیام‌های گفت‌وگو انجام نشد.",
+            });
+        }
+        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or JsonException)
+        {
+            return ([], "ارتباط با سرویس گفت‌وگو برقرار نشد.");
+        }
+    }
+
+    public async Task<(RoomChatMessageDto? Message, string? Error)> SendChatMessageAsync(
+        Guid meetingId, string text, CancellationToken cancellationToken)
+    {
+        try
+        {
+            using var response = await httpClientFactory.CreateClient(ApiMeetingCalendarDataProvider.ClientName)
+                .PostAsJsonAsync(new Uri($"api/v1/meetings/{meetingId}/chat", UriKind.Relative), new { text }, Json, cancellationToken);
+            if (response.IsSuccessStatusCode)
+            {
+                var message = await response.Content.ReadFromJsonAsync<RoomChatMessageDto>(Json, cancellationToken);
+                return message is null ? (null, "پاسخ سرویس گفت‌وگو نامعتبر بود.") : (message, null);
+            }
+
+            return (null, response.StatusCode switch
+            {
+                HttpStatusCode.Forbidden or HttpStatusCode.Unauthorized => "شما اجازهٔ ارسال پیام در این جلسه را ندارید.",
+                HttpStatusCode.NotFound => "جلسه یا گفت‌وگوی آن پیدا نشد.",
+                HttpStatusCode.UnprocessableEntity => "ارسال پیام در این زمان امکان‌پذیر نیست.",
+                _ => "ارسال پیام انجام نشد. دوباره تلاش کنید.",
+            });
+        }
+        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or JsonException)
+        {
+            return (null, "ارتباط با سرویس گفت‌وگو برقرار نشد.");
+        }
+    }
 
     public async Task<JoinResult> JoinAsync(Guid meetingId, string? displayName, CancellationToken cancellationToken)
     {
@@ -115,7 +170,7 @@ public sealed class RoomApiClient(IHttpClientFactory httpClientFactory)
             return response.StatusCode switch
             {
                 HttpStatusCode.NoContent => null,
-                HttpStatusCode.Forbidden or HttpStatusCode.Unauthorized => "فقط برگزارکننده می‌تواند مجوز اشتراک صفحه را مدیریت کند.",
+                HttpStatusCode.Forbidden or HttpStatusCode.Unauthorized => "فقط برگزارکننده یا دبیر/رئیس تعیین‌شدهٔ کمیته می‌تواند این مجوز را مدیریت کند.",
                 HttpStatusCode.NotFound => "جلسه یا شرکت‌کننده پیدا نشد.",
                 HttpStatusCode.ServiceUnavailable => "سرویس رسانه برای تغییر مجوز در دسترس نیست.",
                 _ => "تغییر مجوز اشتراک صفحه انجام نشد.",
@@ -136,7 +191,7 @@ public sealed class RoomApiClient(IHttpClientFactory httpClientFactory)
             return response.StatusCode switch
             {
                 HttpStatusCode.NoContent => null,
-                HttpStatusCode.Forbidden or HttpStatusCode.Unauthorized => "فقط برگزارکننده می‌تواند مجوز میکروفن را مدیریت کند.",
+                HttpStatusCode.Forbidden or HttpStatusCode.Unauthorized => "فقط برگزارکننده یا دبیر/رئیس تعیین‌شدهٔ کمیته می‌تواند این مجوز را مدیریت کند.",
                 HttpStatusCode.NotFound => "جلسه یا شرکت‌کننده پیدا نشد.",
                 HttpStatusCode.ServiceUnavailable => "سرویس رسانه برای تغییر مجوزها در دسترس نیست.",
                 _ => "تغییر مجوز میکروفن انجام نشد.",
@@ -145,6 +200,61 @@ public sealed class RoomApiClient(IHttpClientFactory httpClientFactory)
         catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException)
         {
             return "ارتباط با سرویس جلسه برقرار نشد.";
+        }
+    }
+
+    public async Task<string?> SetWhiteboardPermissionAsync(Guid meetingId, string identity, bool allowed, CancellationToken cancellationToken)
+    {
+        try
+        {
+            using var response = await httpClientFactory.CreateClient(ApiMeetingCalendarDataProvider.ClientName)
+                .PutAsJsonAsync(new Uri($"api/v1/meetings/{meetingId}/room/participants/{Uri.EscapeDataString(identity)}/whiteboard-permission", UriKind.Relative), new { allowed }, cancellationToken);
+            return response.StatusCode switch
+            {
+                HttpStatusCode.NoContent => null,
+                HttpStatusCode.Forbidden or HttpStatusCode.Unauthorized => "فقط برگزارکننده یا دبیر/رئیس تعیین‌شدهٔ کمیته می‌تواند این مجوز را مدیریت کند.",
+                HttpStatusCode.NotFound => "جلسه یا شرکت‌کننده پیدا نشد.",
+                _ => "تغییر مجوز وایت‌برد انجام نشد."
+            };
+        }
+        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException)
+        {
+            return "ارتباط با سرویس جلسه برقرار نشد.";
+        }
+    }
+
+    public async Task<string?> SetFileSharePermissionAsync(Guid meetingId, string identity, bool allowed, CancellationToken cancellationToken)
+    {
+        try
+        {
+            using var response = await httpClientFactory.CreateClient(ApiMeetingCalendarDataProvider.ClientName)
+                .PutAsJsonAsync(new Uri($"api/v1/meetings/{meetingId}/room/participants/{Uri.EscapeDataString(identity)}/file-share-permission", UriKind.Relative), new { allowed }, cancellationToken);
+            return response.StatusCode switch
+            {
+                HttpStatusCode.NoContent => null,
+                HttpStatusCode.Forbidden or HttpStatusCode.Unauthorized => "فقط برگزارکننده یا دبیر/رئیس تعیین‌شدهٔ کمیته می‌تواند این مجوز را مدیریت کند.",
+                HttpStatusCode.NotFound => "جلسه یا شرکت‌کننده پیدا نشد.",
+                _ => "تغییر مجوز اشتراک فایل انجام نشد."
+            };
+        }
+        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException)
+        {
+            return "ارتباط با سرویس جلسه برقرار نشد.";
+        }
+    }
+
+    public async Task<string[]?> GetRoomManagerIdentitiesAsync(Guid meetingId, CancellationToken cancellationToken)
+    {
+        try
+        {
+            using var response = await httpClientFactory.CreateClient(ApiMeetingCalendarDataProvider.ClientName)
+                .GetAsync(new Uri($"api/v1/meetings/{meetingId}/room/managers", UriKind.Relative), cancellationToken);
+            if (!response.IsSuccessStatusCode) return null;
+            return await response.Content.ReadFromJsonAsync<string[]>(Json, cancellationToken) ?? [];
+        }
+        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or JsonException)
+        {
+            return null;
         }
     }
 

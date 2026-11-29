@@ -5,6 +5,7 @@ namespace KSC.MeetingManagement.UnitTests;
 public class MeetingParticipantTests
 {
     private static readonly DateTimeOffset Now = new(2026, 3, 1, 10, 0, 0, TimeSpan.Zero);
+    private static readonly string[] RoomCapabilities = ["speak", "screen-share", "whiteboard", "file-share"];
 
     private static (MeetingParticipant P, string Token) NewGuest(DateTimeOffset? expires = null) =>
         MeetingParticipant.Guest(Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), "Guest", "Guest@Example.com", expires ?? Now.AddDays(2), Now);
@@ -82,5 +83,20 @@ public class MeetingParticipantTests
         var p = MeetingParticipant.Internal(Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid());
 
         Assert.False(p.TryRedeem("anything", Now));
+    }
+
+    [Fact]
+    public void Active_participant_can_receive_independent_room_capabilities_and_revoke_them()
+    {
+        var p = MeetingParticipant.Internal(Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid());
+        p.Respond(true);
+
+        foreach (var capability in RoomCapabilities)
+            p.SetPermission(capability, true);
+
+        Assert.All(RoomCapabilities, capability => Assert.True(p.HasRoomPermission(capability)));
+        p.SetPermission("file-share", false);
+        Assert.False(p.HasRoomPermission("file-share"));
+        Assert.True(p.HasRoomPermission("speak"));
     }
 }

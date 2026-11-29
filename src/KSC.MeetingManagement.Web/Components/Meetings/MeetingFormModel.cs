@@ -18,6 +18,8 @@ public sealed class MeetingFormModel
 
     public MeetingMode Mode { get; set; } = MeetingMode.InPerson;
 
+    public Guid? CommitteeId { get; set; }
+
     public JalaliDate? Date { get; set; }
 
     public TimeSpan? StartTime { get; set; }
@@ -77,6 +79,11 @@ public sealed class MeetingFormModel
         if (Description is { } d && RichTextContent.ToPlainText(d).Length > MaxDescriptionLength)
         {
             errors[nameof(Description)] = $"توضیحات نباید بیشتر از {PersianText.Digits(MaxDescriptionLength)} نویسه باشد.";
+        }
+
+        if (CommitteeId is null || CommitteeId == Guid.Empty)
+        {
+            errors[nameof(CommitteeId)] = "کمیتهٔ جلسه را انتخاب کنید.";
         }
 
         if (Date is null)

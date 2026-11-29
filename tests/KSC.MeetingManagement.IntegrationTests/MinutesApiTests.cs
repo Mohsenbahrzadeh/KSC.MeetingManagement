@@ -27,6 +27,7 @@ public sealed class MinutesApiTests : IClassFixture<WebApplicationFactory<Progra
     private readonly Guid _approver = Guid.NewGuid();
     private readonly Guid _participant = Guid.NewGuid();
     private readonly Guid _secretaryB = Guid.NewGuid();
+    private readonly Guid _committeeId;
     private readonly HttpClient _client;
 
     public MinutesApiTests(WebApplicationFactory<Program> factory)
@@ -50,6 +51,8 @@ public sealed class MinutesApiTests : IClassFixture<WebApplicationFactory<Progra
         members.Add(new Membership(_tenantA.Id, _participant, [Roles.Participant]));
         members.Add(new Membership(_tenantB.Id, _secretaryB, [Roles.Secretary]));
 
+        _committeeId = MeetingTestData.AddCommittee(app.Services, _tenantA, _organizer, _secretary, _approver);
+
         _client = app.CreateClient(new() { AllowAutoRedirect = false });
     }
 
@@ -68,7 +71,7 @@ public sealed class MinutesApiTests : IClassFixture<WebApplicationFactory<Progra
 
     private async Task<Guid> CreateMeeting()
     {
-        var response = await Send(HttpMethod.Post, "/api/v1/meetings", _tenantA, _organizer, new { title = "Board", mode = "Online" });
+        var response = await Send(HttpMethod.Post, "/api/v1/meetings", _tenantA, _organizer, new { title = "Board", mode = "Online", committeeId = _committeeId });
         var meetingId = (await response.Content.ReadFromJsonAsync<MeetingDto>(Json))!.Id;
         foreach (var userId in new[] { _secretary, _approver, _participant })
         {
@@ -224,7 +227,7 @@ public sealed class MinutesApiTests : IClassFixture<WebApplicationFactory<Progra
     [Fact]
     public async Task A_cancelled_meeting_cannot_get_minutes()
     {
-        var response = await Send(HttpMethod.Post, "/api/v1/meetings", _tenantA, _organizer, new { title = "x", mode = "Online" });
+        var response = await Send(HttpMethod.Post, "/api/v1/meetings", _tenantA, _secretary, new { title = "x", mode = "Online", committeeId = _committeeId });
         var meeting = (await response.Content.ReadFromJsonAsync<MeetingDto>(Json))!;
         await Send(HttpMethod.Post, $"/api/v1/meetings/{meeting.Id}/cancel", _tenantA, _organizer, new { expectedVersion = meeting.Version, reason = "x" });
 

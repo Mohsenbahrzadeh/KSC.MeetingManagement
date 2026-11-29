@@ -22,12 +22,14 @@ public sealed class AttachmentsApiTests : IClassFixture<WebApplicationFactory<Pr
     };
 
     private static readonly byte[] Pdf = [0x25, 0x50, 0x44, 0x46, 0x2D, 0x31, 0x2E, 0x34, 0x0A];
+    private static readonly byte[] Mp4 = [0x00, 0x00, 0x00, 0x18, 0x66, 0x74, 0x79, 0x70, 0x69, 0x73, 0x6F, 0x6D];
 
     private readonly Tenant _tenantA = new(Guid.NewGuid(), "a", "A", "Asia/Tehran");
     private readonly Tenant _tenantB = new(Guid.NewGuid(), "b", "B", "Asia/Tehran");
     private readonly Guid _organizerA = Guid.NewGuid();
     private readonly Guid _participantA = Guid.NewGuid();
     private readonly Guid _organizerB = Guid.NewGuid();
+    private readonly Guid _committeeId;
     private readonly HttpClient _client;
     private readonly string _storageRoot = Path.Combine(Path.GetTempPath(), "ksc-test-" + Guid.NewGuid().ToString("N"));
 
@@ -52,6 +54,8 @@ public sealed class AttachmentsApiTests : IClassFixture<WebApplicationFactory<Pr
         members.Add(new Membership(_tenantA.Id, _participantA, [Roles.Participant]));
         members.Add(new Membership(_tenantB.Id, _organizerB, [Roles.MeetingOrganizer]));
 
+        _committeeId = MeetingTestData.AddCommittee(app.Services, _tenantA, _organizerA);
+
         _client = app.CreateClient(new() { AllowAutoRedirect = false });
     }
 
@@ -66,9 +70,28 @@ public sealed class AttachmentsApiTests : IClassFixture<WebApplicationFactory<Pr
     private async Task<Guid> CreateMeeting()
     {
         var request = Request(HttpMethod.Post, "/api/v1/meetings", _tenantA, _organizerA);
-        request.Content = JsonContent.Create(new { title = "Board", mode = "Online" });
+        request.Content = JsonContent.Create(new { title = "Board", mode = "Online", committeeId = _committeeId });
         var response = await _client.SendAsync(request);
         return (await response.Content.ReadFromJsonAsync<MeetingDto>(Json))!.Id;
+    }
+
+    [Fact]
+    public async Task Presenter_can_upload_a_video_for_in_room_preview_and_ranges()
+    {
+        var meetingId = await CreateMeeting();
+        var upload = await Upload(meetingId, "shared.mp4", Mp4, _tenantA, _organizerA);
+        Assert.Equal(HttpStatusCode.Created, upload.StatusCode);
+        var attachment = await upload.Content.ReadFromJsonAsync<AttachmentDto>(Json);
+        Assert.NotNull(attachment);
+
+        var request = Request(HttpMethod.Get, $"/api/v1/meetings/{meetingId}/attachments/{attachment.Id}/content", _tenantA, _organizerA);
+        request.Headers.Range = new RangeHeaderValue(0, 3);
+        using var preview = await _client.SendAsync(request);
+
+        Assert.Equal(HttpStatusCode.PartialContent, preview.StatusCode);
+        Assert.Equal("video/mp4", preview.Content.Headers.ContentType?.MediaType);
+        Assert.Equal("inline", preview.Content.Headers.ContentDisposition?.DispositionType);
+        Assert.Equal(4, (await preview.Content.ReadAsByteArrayAsync()).Length);
     }
 
     private Task<HttpResponseMessage> Upload(Guid meetingId, string fileName, byte[] bytes, Tenant tenant, Guid user)

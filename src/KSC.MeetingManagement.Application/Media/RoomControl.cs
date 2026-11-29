@@ -4,6 +4,7 @@ using KSC.MeetingManagement.Application.Meetings;
 using KSC.MeetingManagement.Application.Participants;
 using KSC.MeetingManagement.Application.Tenants;
 using KSC.MeetingManagement.Domain.Meetings;
+using KSC.MeetingManagement.Domain.Identity;
 
 namespace KSC.MeetingManagement.Application.Media;
 
@@ -65,6 +66,8 @@ public sealed partial class RoomControlService(
     IRoomEntryRepository entries,
     IMeetingRepository meetings,
     IParticipantRepository participants,
+    Committees.ICommitteeRepository committees,
+    IMembershipStore memberships,
     IMediaRoomControl room,
     ITenantContext tenant,
     ICurrentUser user,
@@ -99,7 +102,14 @@ public sealed partial class RoomControlService(
     /// </summary>
     public async Task<RoomEntryDto?> RemoveAsync(Guid meetingId, string identity, CancellationToken cancellationToken)
     {
-        if (!IsValidIdentity(identity) || await meetings.GetAsync(meetingId, cancellationToken) is null)
+        if (!IsValidIdentity(identity) || await meetings.GetAsync(meetingId, cancellationToken) is not { } meeting)
+        {
+            return null;
+        }
+        if (meeting.OrganizerId != user.RequiredUserId)
+            throw new UnauthorizedAccessException("Only the meeting organizer may remove participants.");
+
+        if (identity == $"u-{meeting.OrganizerId:N}")
         {
             return null;
         }
@@ -171,7 +181,7 @@ public sealed partial class RoomControlService(
         }
     }
 
-    /// <summary>Only the meeting organizer may grant a participant the LiveKit screen-share source.</summary>
+    /// <summary>The meeting organizer or assigned committee officer may grant the screen-share source.</summary>
     public async Task<bool> SetScreenSharePermissionAsync(Guid meetingId, string identity, bool allowed, CancellationToken cancellationToken)
     {
         if (!IsValidIdentity(identity) || await meetings.GetAsync(meetingId, cancellationToken) is not { } meeting)
@@ -179,18 +189,25 @@ public sealed partial class RoomControlService(
             return false;
         }
 
-        if (meeting.OrganizerId != user.RequiredUserId)
+        if (!await CanManageRoomAsync(meeting, cancellationToken))
         {
-            throw new UnauthorizedAccessException("Only the meeting organizer may manage screen sharing.");
+            throw new UnauthorizedAccessException("Only the meeting organizer or an assigned committee officer may manage screen sharing.");
         }
 
+        if (meeting.Status is not (MeetingStatus.Scheduled or MeetingStatus.InProgress)) return false;
+
         if (identity == $"u-{meeting.OrganizerId:N}"
-            || await entries.FindAsync(meetingId, identity, cancellationToken) is { Status: RoomEntryStatus.Removed }
+            || await IsRoomManagerIdentityAsync(meeting.Id, identity, cancellationToken)
+            || await entries.FindAsync(meetingId, identity, cancellationToken) is { Status: RoomEntryStatus.Removed or RoomEntryStatus.Denied }
             || !await IsInvitedIdentityAsync(meetingId, identity, cancellationToken))
         {
             return false;
         }
 
+        var invitee = await participants.FindByIdentityAsync(meetingId, identity, cancellationToken);
+        if (invitee is null) return false;
+        invitee.SetPermission("screen-share", allowed);
+        await participants.SaveChangesAsync(cancellationToken);
         await room.SetParticipantPublishSourcePermissionAsync(
             MediaAccessService.RoomName(tenant.RequiredTenantId, meetingId), identity, "SCREEN_SHARE", allowed, cancellationToken);
         return true;
@@ -203,22 +220,67 @@ public sealed partial class RoomControlService(
             return false;
         }
 
-        if (meeting.OrganizerId != user.RequiredUserId)
+        if (!await CanManageRoomAsync(meeting, cancellationToken))
         {
-            throw new UnauthorizedAccessException("Only the meeting organizer may manage microphone permissions.");
+            throw new UnauthorizedAccessException("Only the meeting organizer or an assigned committee officer may manage microphone permissions.");
         }
 
+        if (meeting.Status is not (MeetingStatus.Scheduled or MeetingStatus.InProgress)) return false;
+
         if (identity == $"u-{meeting.OrganizerId:N}"
-            || await entries.FindAsync(meetingId, identity, cancellationToken) is { Status: RoomEntryStatus.Removed }
+            || await IsRoomManagerIdentityAsync(meeting.Id, identity, cancellationToken)
+            || await entries.FindAsync(meetingId, identity, cancellationToken) is { Status: RoomEntryStatus.Removed or RoomEntryStatus.Denied }
             || !await IsInvitedIdentityAsync(meetingId, identity, cancellationToken))
         {
             return false;
         }
 
+        var invitee = await participants.FindByIdentityAsync(meetingId, identity, cancellationToken);
+        if (invitee is null) return false;
+        invitee.SetPermission("speak", allowed);
+        await participants.SaveChangesAsync(cancellationToken);
         await room.SetParticipantPublishSourcePermissionAsync(
             MediaAccessService.RoomName(tenant.RequiredTenantId, meetingId), identity, "MICROPHONE", allowed, cancellationToken);
         return true;
     }
+
+    public async Task<bool> SetWhiteboardPermissionAsync(Guid meetingId, string identity, bool allowed, CancellationToken cancellationToken)
+    {
+        if (!IsValidIdentity(identity) || await meetings.GetAsync(meetingId, cancellationToken) is not { } meeting)
+            return false;
+        if (!await CanManageRoomAsync(meeting, cancellationToken))
+            throw new UnauthorizedAccessException("Only the meeting organizer or an assigned committee officer may manage whiteboard permissions.");
+        if (await meetings.GetAsync(meetingId, cancellationToken) is not { Status: MeetingStatus.Scheduled or MeetingStatus.InProgress }) return false;
+        if (identity == $"u-{meeting.OrganizerId:N}"
+            || await IsRoomManagerIdentityAsync(meetingId, identity, cancellationToken)
+            || await entries.FindAsync(meetingId, identity, cancellationToken) is { Status: RoomEntryStatus.Removed or RoomEntryStatus.Denied }) return false;
+        var invitee = await participants.FindByIdentityAsync(meetingId, identity, cancellationToken);
+        if (invitee is null || invitee.Status is not (InvitationStatus.Invited or InvitationStatus.Accepted)) return false;
+        invitee.SetPermission("whiteboard", allowed);
+        await participants.SaveChangesAsync(cancellationToken);
+        return true;
+    }
+
+    public async Task<bool> SetFileSharePermissionAsync(Guid meetingId, string identity, bool allowed, CancellationToken cancellationToken)
+    {
+        if (!IsValidIdentity(identity) || await meetings.GetAsync(meetingId, cancellationToken) is not { } meeting)
+            return false;
+        if (!await CanManageRoomAsync(meeting, cancellationToken))
+            throw new UnauthorizedAccessException("Only the meeting organizer or an assigned committee officer may manage file sharing permissions.");
+        if (meeting.Status is not (MeetingStatus.Scheduled or MeetingStatus.InProgress)) return false;
+        if (identity == $"u-{meeting.OrganizerId:N}"
+            || await IsRoomManagerIdentityAsync(meetingId, identity, cancellationToken)
+            || await entries.FindAsync(meetingId, identity, cancellationToken) is { Status: RoomEntryStatus.Removed or RoomEntryStatus.Denied }) return false;
+        var invitee = await participants.FindByIdentityAsync(meetingId, identity, cancellationToken);
+        if (invitee is null || invitee.Status is not (InvitationStatus.Invited or InvitationStatus.Accepted)) return false;
+        invitee.SetPermission("file-share", allowed);
+        await participants.SaveChangesAsync(cancellationToken);
+        return true;
+    }
+
+    public async Task<bool> CanManageRoomAsync(Guid meetingId, CancellationToken cancellationToken) =>
+        await meetings.GetAsync(meetingId, cancellationToken) is { } meeting
+        && await CanManageRoomAsync(meeting, cancellationToken);
 
     public async Task<bool> SetRecordingAsync(Guid meetingId, bool enabled, CancellationToken cancellationToken)
     {
@@ -276,9 +338,40 @@ public sealed partial class RoomControlService(
             && invited.Any(p => p.Id == guestId && p.Kind == ParticipantKind.Guest && p.Status is InvitationStatus.Invited or InvitationStatus.Accepted);
     }
 
+    private async Task<bool> CanManageRoomAsync(Meeting meeting, CancellationToken cancellationToken)
+    {
+        if (await memberships.FindAsync(tenant.RequiredTenantId, user.RequiredUserId, cancellationToken) is not { IsActive: true }) return false;
+        if (meeting.OrganizerId == user.RequiredUserId) return true;
+        if (meeting.CommitteeId is not { } committeeId) return false;
+        var committee = await committees.GetAsync(committeeId, cancellationToken);
+        return committee is { IsActive: true }
+            && committee.Members.Any(member => member.UserId == user.RequiredUserId
+                && member.Role is CommitteeRole.Secretary or CommitteeRole.Chair);
+    }
+
+    public async Task<bool> IsRoomManagerIdentityAsync(Guid meetingId, string identity, CancellationToken cancellationToken)
+    {
+        if (await meetings.GetAsync(meetingId, cancellationToken) is not { } meeting) return false;
+        if (!identity.StartsWith("u-", StringComparison.Ordinal)
+            || !Guid.TryParseExact(identity.AsSpan(2), "N", out var userId)) return false;
+        if (await memberships.FindAsync(tenant.RequiredTenantId, userId, cancellationToken) is not { IsActive: true }) return false;
+        if (meeting.OrganizerId == userId) return true;
+        if (meeting.CommitteeId is not { } committeeId) return false;
+        var committee = await committees.GetAsync(committeeId, cancellationToken);
+        return committee is { IsActive: true }
+            && committee.Members.Any(member => member.UserId == userId
+                && member.Role is CommitteeRole.Secretary or CommitteeRole.Chair);
+    }
+
     private async Task<RoomEntryDto?> DecideAsync(Guid meetingId, string identity, Action<RoomEntry> decide, CancellationToken cancellationToken)
     {
-        if (!IsValidIdentity(identity) || await entries.FindAsync(meetingId, identity, cancellationToken) is not { } entry)
+        if (!IsValidIdentity(identity) || await meetings.GetAsync(meetingId, cancellationToken) is not { } meeting)
+        {
+            return null;
+        }
+        if (meeting.OrganizerId != user.RequiredUserId)
+            throw new UnauthorizedAccessException("Only the meeting organizer may manage the lobby.");
+        if (await entries.FindAsync(meetingId, identity, cancellationToken) is not { } entry)
         {
             return null;
         }

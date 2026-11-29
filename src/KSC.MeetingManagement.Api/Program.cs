@@ -14,6 +14,7 @@ using KSC.MeetingManagement.Infrastructure.Tenants;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.IdentityModel.Tokens;
+using Microsoft.EntityFrameworkCore;
 
 var builder = WebApplication.CreateBuilder(args);
 builder.Configuration.ValidateKscConfiguration();
@@ -75,6 +76,15 @@ builder.Services.AddSingleton<IAuthorizationPolicyProvider, PermissionPolicyProv
 builder.Services.AddScoped<IAuthorizationHandler, PermissionHandler>();
 
 var app = builder.Build();
+
+// Container installs can opt in to applying checked-in migrations before serving requests.
+// Disabled by default so ordinary development and test startup remains unchanged.
+if (app.Configuration.GetValue<bool>("Database:ApplyMigrations"))
+{
+    await using var migrationScope = app.Services.CreateAsyncScope();
+    var db = migrationScope.ServiceProvider.GetRequiredService<KscDbContext>();
+    await db.Database.MigrateAsync();
+}
 
 await DevelopmentAdminSeeder.SeedIfEnabledAsync(
     app.Services,

@@ -17,7 +17,11 @@ public sealed record JoinRoomAsGuestRequest(Guid ParticipantId, string Token);
 public sealed record WaitingResponse(string Status, int RetryAfterSeconds);
 
 public sealed record JoinRoomResponse(
-    string ServerUrl, string Token, string Room, MediaRole Role, DateTimeOffset ExpiresAtUtc, string PresenterIdentity, IReadOnlyList<IceServer>? IceServers = null);
+    string ServerUrl, string Token, string Room, MediaRole Role, DateTimeOffset ExpiresAtUtc, string PresenterIdentity,
+    IReadOnlyList<IceServer>? IceServers = null, bool CanManageRoom = false, IReadOnlyList<string>? RoomManagerIdentities = null,
+    IReadOnlyList<string>? WhiteboardEditorIdentities = null, bool MicrophonePermissionGranted = false,
+    bool ScreenSharePermissionGranted = false, bool FileSharePermissionGranted = false,
+    IReadOnlyList<string>? FileShareIdentities = null);
 public sealed record ScreenSharePermissionRequest(bool Allowed);
 public sealed record TranscribeMeetingResponse(Guid MeetingId, string Language, DateTimeOffset GeneratedAtUtc,
     IReadOnlyList<TranscriptSegment> Segments, string Text);
@@ -29,11 +33,21 @@ public sealed class RoomController(MediaAccessService media, RoomControlService 
 {
     private const int WaitingRetrySeconds = 5;
 
+    [HttpGet("managers")]
+    [HasPermission(Permissions.MeetingsEdit)]
+    public async Task<IActionResult> RoomManagers(Guid meetingId, CancellationToken cancellationToken)
+    {
+        if (await meetings.GetAsync(meetingId, cancellationToken) is null) return NotFound();
+        if (!await control.CanManageRoomAsync(meetingId, cancellationToken)) return Forbid();
+        var managerIdentities = await meetings.RoomManagerIdentitiesAsync(meetingId, cancellationToken);
+        return managerIdentities.Count == 0 ? NotFound() : Ok(managerIdentities);
+    }
+
     /// <summary>The organizer or an invited participant asks for a token to enter the meeting room.</summary>
     [EnableRateLimiting(SecurityExtensions.SensitivePolicy)]
     [Audited("room.join", "room", "meetingId")]
     [HttpPost("join")]
-    [HasPermission(Permissions.MeetingsView)]
+    [HasPermission(Permissions.MeetingsEdit)]
     public async Task<IActionResult> Join(Guid meetingId, JoinRoomRequest? request, CancellationToken cancellationToken) =>
         Respond(await media.JoinAsync(meetingId, request?.DisplayName, cancellationToken));
 
@@ -99,6 +113,7 @@ public sealed class RoomController(MediaAccessService media, RoomControlService 
     [Audited("room.screen-share-permission", "room", "meetingId")]
     public async Task<IActionResult> SetScreenSharePermission(Guid meetingId, string identity, [FromBody] ScreenSharePermissionRequest request, CancellationToken cancellationToken)
     {
+        if (await meetings.GetAsync(meetingId, cancellationToken) is null) return NotFound();
         try
         {
             return await control.SetScreenSharePermissionAsync(meetingId, identity, request.Allowed, cancellationToken)
@@ -120,6 +135,7 @@ public sealed class RoomController(MediaAccessService media, RoomControlService 
     [Audited("room.microphone-permission", "room", "meetingId")]
     public async Task<IActionResult> SetMicrophonePermission(Guid meetingId, string identity, [FromBody] ScreenSharePermissionRequest request, CancellationToken cancellationToken)
     {
+        if (await meetings.GetAsync(meetingId, cancellationToken) is null) return NotFound();
         try
         {
             return await control.SetMicrophonePermissionAsync(meetingId, identity, request.Allowed, cancellationToken)
@@ -133,6 +149,42 @@ public sealed class RoomController(MediaAccessService media, RoomControlService 
         catch (HttpRequestException)
         {
             return Problem("تغییر مجوز میکروفن در دسترس نیست.", statusCode: StatusCodes.Status503ServiceUnavailable);
+        }
+    }
+
+    [HttpPut("participants/{identity}/whiteboard-permission")]
+    [HasPermission(Permissions.MeetingsEdit)]
+    [Audited("room.whiteboard-permission", "room", "meetingId")]
+    public async Task<IActionResult> SetWhiteboardPermission(Guid meetingId, string identity, [FromBody] ScreenSharePermissionRequest request, CancellationToken cancellationToken)
+    {
+        if (await meetings.GetAsync(meetingId, cancellationToken) is null) return NotFound();
+        try
+        {
+            return await control.SetWhiteboardPermissionAsync(meetingId, identity, request.Allowed, cancellationToken)
+                ? NoContent()
+                : NotFound();
+        }
+        catch (UnauthorizedAccessException)
+        {
+            return Forbid();
+        }
+    }
+
+    [HttpPut("participants/{identity}/file-share-permission")]
+    [HasPermission(Permissions.MeetingsEdit)]
+    [Audited("room.file-share-permission", "room", "meetingId")]
+    public async Task<IActionResult> SetFileSharePermission(Guid meetingId, string identity, [FromBody] ScreenSharePermissionRequest request, CancellationToken cancellationToken)
+    {
+        if (await meetings.GetAsync(meetingId, cancellationToken) is null) return NotFound();
+        try
+        {
+            return await control.SetFileSharePermissionAsync(meetingId, identity, request.Allowed, cancellationToken)
+                ? NoContent()
+                : NotFound();
+        }
+        catch (UnauthorizedAccessException)
+        {
+            return Forbid();
         }
     }
 
@@ -253,7 +305,10 @@ public sealed class RoomController(MediaAccessService media, RoomControlService 
     {
         MediaJoinOutcome.Granted => Ok(new JoinRoomResponse(
             result.Token!.ServerUrl, result.Token.Token, result.Token.Room, result.Token.Role, result.Token.ExpiresAtUtc,
-            result.Token.PresenterIdentity, turn.Issue(result.Token.Identity) is { } ice ? [ice] : null)),
+            result.Token.PresenterIdentity, turn.Issue(result.Token.Identity) is { } ice ? [ice] : null,
+            result.Token.CanManageRoom, result.Token.RoomManagerIdentities, result.Token.WhiteboardEditorIdentities,
+            result.Token.MicrophonePermissionGranted, result.Token.ScreenSharePermissionGranted, result.Token.FileSharePermissionGranted,
+            result.Token.FileShareIdentities)),
         MediaJoinOutcome.MeetingNotFound => NotFound(),
         MediaJoinOutcome.Waiting => Accepted(new WaitingResponse("Waiting", WaitingRetrySeconds)),
         MediaJoinOutcome.NotAllowed => Problem("شما اجازهٔ ورود به این جلسه را ندارید.", statusCode: StatusCodes.Status403Forbidden),

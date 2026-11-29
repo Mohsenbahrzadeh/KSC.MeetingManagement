@@ -1,6 +1,5 @@
 using KSC.MeetingManagement.Application.Identity;
 using KSC.MeetingManagement.Application.Tenants;
-using KSC.MeetingManagement.Domain.Identity;
 
 namespace KSC.MeetingManagement.Application.Meetings;
 
@@ -8,8 +7,7 @@ public sealed class MeetingSearchService(
     IMeetingSearchRepository repository,
     IMeetingContentIndex index,
     ITenantContext tenant,
-    ICurrentUser currentUser,
-    IMembershipStore memberships)
+    ICurrentUser currentUser)
 {
     public const int MaxQueryLength = 200;
     public const int MaxPageSize = 100;
@@ -48,12 +46,10 @@ public sealed class MeetingSearchService(
             await repository.CompleteChangesAsync(durableChanges.Select(change => change.ChangeId).ToArray(), cancellationToken);
         }
 
-        var membership = await memberships.FindAsync(tenantId, currentUser.RequiredUserId, cancellationToken);
-        var maySeeAll = query.MaySeeAllMeetings || membership?.HasRole(Roles.TenantOwner) == true
-            || membership?.HasRole(Roles.TenantAdministrator) == true;
-        IReadOnlySet<Guid>? visibleIds = maySeeAll
-            ? null
-            : await repository.GetVisibleMeetingIdsAsync(currentUser.RequiredUserId, maySeeAll: false, cancellationToken);
+        // Search results use the caller's explicit meeting relationships; a tenant admin role
+        // is not a visibility grant for committee meetings.
+        IReadOnlySet<Guid>? visibleIds = await repository.GetVisibleMeetingIdsAsync(
+            currentUser.RequiredUserId, maySeeAll: false, cancellationToken);
         return await index.SearchAsync(tenantId, visibleIds, text, skip, take, cancellationToken);
     }
 

@@ -49,6 +49,10 @@ public class ReminderAndTemplateTests
         public Task<IReadOnlyList<MeetingParticipant>> ListAsync(Guid meetingId, CancellationToken cancellationToken) =>
             Task.FromResult<IReadOnlyList<MeetingParticipant>>(all.Where(p => p.MeetingId == meetingId).ToList());
 
+        public Task<MeetingParticipant?> FindByIdentityAsync(Guid meetingId, string identity, CancellationToken cancellationToken) =>
+            Task.FromResult(all.FirstOrDefault(p => p.MeetingId == meetingId
+                && (identity == $"u-{p.UserId:N}" || p.Kind == ParticipantKind.Guest && identity == $"g-{p.Id:N}")));
+
         public Task<bool> HasInternalAsync(Guid meetingId, Guid userId, CancellationToken cancellationToken) => Task.FromResult(false);
 
         public Task AddAsync(MeetingParticipant participant, CancellationToken cancellationToken) => Task.CompletedTask;

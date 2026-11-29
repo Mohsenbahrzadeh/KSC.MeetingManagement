@@ -1,0 +1,9 @@
+.git
+.vs
+.idea
+**/bin
+**/obj
+artifacts
+**/App_Data
+deploy/docker/.env
+deploy/docker/livekit.yaml

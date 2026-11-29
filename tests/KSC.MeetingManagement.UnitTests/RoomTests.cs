@@ -16,14 +16,21 @@ public sealed class RoomTests : BunitContext, IAsyncLifetime
     private readonly FakeAuthServer _auth = new();
     private HttpStatusCode _joinStatus = HttpStatusCode.OK;
     private string _joinRole = "Host";
+    private bool? _joinCanManageRoom;
+    private string _meetingDescription = "مرور اولویت‌ها و تصمیم‌های باز";
     private int _joinCalls;
+    private readonly List<RoomChatMessageDto> _chatMessages = [];
+    private readonly Guid _currentUserId = Guid.NewGuid();
 
     public RoomTests()
     {
         Services.AddMudServices();
+        JSInterop.Mode = JSRuntimeMode.Loose;
         var handler = new RoomHandler(this);
         Services.AddSingleton<IHttpClientFactory>(new FakeFactory(handler));
         Services.AddSingleton<RoomApiClient>();
+        Services.AddSingleton<AttachmentsApiClient>();
+        Services.AddSingleton<MeetingsApiClient>();
         Services.AddSingleton<SessionState>(_ => new SessionState(new AuthApiClient(new FakeFactory(_auth)), new MemoryStore(), new FakeClock(_auth.Now)));
     }
 
@@ -40,9 +47,47 @@ public sealed class RoomTests : BunitContext, IAsyncLifetime
                 owner._joinCalls++;
             }
 
+            if (request.Method == HttpMethod.Get
+                && request.RequestUri?.AbsolutePath == $"/api/v1/meetings/{MeetingId}")
+            {
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent(
+                        $$"""{"id":"{{MeetingId}}","title":"بررسی برنامهٔ فصل آینده","description":{{JsonSerializer.Serialize(owner._meetingDescription)}},"mode":"Online","status":"InProgress","startUtc":"2030-01-01T06:30:00Z","endUtc":"2030-01-01T07:30:00Z","organizerId":"{{owner._currentUserId}}","version":1,"number":"جلسه-۱۴۰"}""",
+                        Encoding.UTF8,
+                        "application/json")
+                });
+            }
+
+            if (request.RequestUri?.AbsolutePath.EndsWith("/chat", StringComparison.Ordinal) == true)
+            {
+                if (request.Method == HttpMethod.Get)
+                {
+                    var query = request.RequestUri.Query.TrimStart('?').Split('&');
+                    var after = long.TryParse(query.FirstOrDefault(part => part.StartsWith("afterSequence=", StringComparison.Ordinal))?.Split('=').Last(), out var sequence) ? sequence : 0;
+                    var page = owner._chatMessages.Where(message => message.Sequence > after).Take(100).ToList();
+                    return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+                    {
+                        Content = new StringContent(JsonSerializer.Serialize(page), Encoding.UTF8, "application/json")
+                    });
+                }
+
+                var body = request.Content!.ReadAsStringAsync(cancellationToken).GetAwaiter().GetResult();
+                using var document = JsonDocument.Parse(body);
+                var text = document.RootElement.GetProperty("text").GetString()!;
+                var message = new RoomChatMessageDto(Guid.NewGuid(), owner._chatMessages.Count + 1, owner._currentUserId,
+                    text, DateTimeOffset.UtcNow, "Visible");
+                owner._chatMessages.Add(message);
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.Created)
+                {
+                    Content = new StringContent(JsonSerializer.Serialize(message), Encoding.UTF8, "application/json")
+                });
+            }
+
             if (request.RequestUri?.AbsolutePath.EndsWith("/media-permissions", StringComparison.Ordinal) == true
                 || request.RequestUri?.AbsolutePath.EndsWith("/microphone-permission", StringComparison.Ordinal) == true
-                || request.RequestUri?.AbsolutePath.EndsWith("/screen-share-permission", StringComparison.Ordinal) == true)
+                || request.RequestUri?.AbsolutePath.EndsWith("/screen-share-permission", StringComparison.Ordinal) == true
+                || request.RequestUri?.AbsolutePath.EndsWith("/whiteboard-permission", StringComparison.Ordinal) == true)
             {
                 return Task.FromResult(new HttpResponseMessage(HttpStatusCode.NoContent));
             }
@@ -55,7 +100,7 @@ public sealed class RoomTests : BunitContext, IAsyncLifetime
             if (owner._joinStatus == HttpStatusCode.OK)
             {
                 response.Content = new StringContent(
-                    $$"""{"serverUrl":"wss://media.test","token":"t","room":"r","role":"{{owner._joinRole}}","expiresAtUtc":"2030-01-01T00:00:00Z","presenterIdentity":"u-host","iceServers":[{"urls":["turn:t.test:3478"],"username":"u","credential":"c"}]}""",
+                    $$"""{"serverUrl":"wss://media.test","token":"t","room":"r","role":"{{owner._joinRole}}","expiresAtUtc":"2030-01-01T00:00:00Z","presenterIdentity":"u-host","iceServers":[{"urls":["turn:t.test:3478"],"username":"u","credential":"c"}],"canManageRoom":{{(owner._joinCanManageRoom ?? (owner._joinRole == "Host") ? "true" : "false")}}}""",
                     Encoding.UTF8,
                     "application/json");
             }
@@ -66,16 +111,30 @@ public sealed class RoomTests : BunitContext, IAsyncLifetime
 
     private BunitJSModuleInterop SetupModule(string previewResult = "ok", string connectResult = "ok")
     {
-        var module = JSInterop.SetupModule("./ksc-room.js");
+        var module = JSInterop.SetupModule("./ksc-room.js?v=room-permission-ack-6");
         module.Setup<bool>("isSupported").SetResult(true);
         module.Setup<string>("startPreview", _ => true).SetResult(previewResult);
         module.Setup<string>("connect", _ => true).SetResult(connectResult);
         module.SetupVoid("disconnect").SetVoidResult();
         module.SetupVoid("stopPreview").SetVoidResult();
+        module.SetupVoid("setVideoQualityMode", _ => true).SetVoidResult();
+        module.SetupVoid("setRoomWindowState", invocation => invocation.Arguments.Count == 2).SetVoidResult();
+        module.SetupVoid("initializeRoomWindows", _ => true).SetVoidResult();
+        module.Setup<bool>("restoreRoomWindow", _ => true).SetResult(true);
+        module.Setup<bool>("isMicEnabled").SetResult(true);
+        module.Setup<Room.RoomParticipant[]>("currentParticipants").SetResult([]);
         module.Setup<bool>("announceMuteAll").SetResult(true);
         module.Setup<bool>("requestPermission", _ => true).SetResult(true);
         module.Setup<bool>("decidePermission", _ => true).SetResult(true);
         return module;
+    }
+
+    private static void OpenRoomControls(IRenderedComponent<Room> cut)
+    {
+        if (cut.FindAll(".ksc-room-controls-content").Count == 0)
+        {
+            cut.Find(".ksc-room-menu-toggle").Click();
+        }
     }
 
     [Fact]
@@ -87,6 +146,10 @@ public sealed class RoomTests : BunitContext, IAsyncLifetime
 
         cut.WaitForAssertion(() => module.VerifyInvoke("startPreview"));
         Assert.NotEmpty(cut.FindAll("video.ksc-preview"));
+        Assert.Contains("بررسی برنامهٔ فصل آینده", cut.Find(".ksc-room-lobby-copy").TextContent, StringComparison.Ordinal);
+        Assert.Contains("مرور اولویت‌ها و تصمیم‌های باز", cut.Find(".ksc-room-lobby-copy").TextContent, StringComparison.Ordinal);
+        Assert.Contains("آنلاین", cut.Find(".ksc-room-meeting-details").TextContent, StringComparison.Ordinal);
+        Assert.Contains("شمارهٔ جلسه", cut.Find(".ksc-room-meeting-details").TextContent, StringComparison.Ordinal);
         Assert.Contains(cut.FindAll("button"), b => b.TextContent.Contains("ورود به جلسه", StringComparison.Ordinal));
         Assert.Empty(cut.FindAll("[role=alert]"));
     }
@@ -134,11 +197,209 @@ public sealed class RoomTests : BunitContext, IAsyncLifetime
         cut.FindAll("button").First(b => b.TextContent.Contains("ورود به جلسه", StringComparison.Ordinal)).Click();
 
         cut.WaitForAssertion(() => Assert.NotEmpty(cut.FindAll("[role=toolbar]")));
+        OpenRoomControls(cut);
         var connect = module.Invocations.Single(i => i.Identifier == "connect");
         Assert.Equal("wss://media.test", connect.Arguments[0]);
         Assert.Equal("t", connect.Arguments[1]);
-        Assert.Contains(cut.FindAll("button"), b => b.TextContent.Contains("خروج", StringComparison.Ordinal));
-        Assert.Contains(cut.FindAll("button"), b => b.TextContent.Contains("بی‌صدا کردن همه", StringComparison.Ordinal));
+        Assert.Contains(module.Invocations, invocation => invocation.Identifier == "initializeRoomWindows");
+        Assert.Contains(cut.FindAll("button"), b => b.GetAttribute("aria-label") == "خروج از جلسه");
+        Assert.Contains(cut.FindAll("button"), b => b.GetAttribute("aria-label") == "بی‌صدا کردن همهٔ شرکت‌کنندگان");
+    }
+
+    [Fact]
+    public void Lobby_renders_meeting_description_as_safe_rich_text()
+    {
+        _meetingDescription = "<p>تست <strong>۳</strong></p>";
+        SetupModule();
+
+        var cut = Render<Room>(p => p.Add(c => c.MeetingId, MeetingId));
+
+        var description = cut.Find(".ksc-room-meeting-description");
+        Assert.Equal("تست ۳", description.TextContent.Trim());
+        Assert.Single(description.QuerySelectorAll("strong"));
+    }
+
+    [Fact]
+    public void The_room_chat_loads_and_sends_messages_as_plain_text()
+    {
+        var module = SetupModule();
+        _chatMessages.Add(new RoomChatMessageDto(Guid.NewGuid(), 1, Guid.NewGuid(), "پیام قبلی", DateTimeOffset.UtcNow, "Visible"));
+        var cut = Render<Room>(p => p.Add(c => c.MeetingId, MeetingId));
+        cut.WaitForAssertion(() => Assert.NotEmpty(cut.FindAll("video.ksc-preview")));
+        cut.FindAll("button").First(button => button.TextContent.Contains("ورود به جلسه", StringComparison.Ordinal)).Click();
+        cut.WaitForAssertion(() => Assert.NotEmpty(cut.FindAll("[role=toolbar]")));
+        OpenRoomControls(cut);
+
+        cut.Find(".ksc-room-window-dock-toggle").Click();
+        var dockChatButton = cut.FindAll(".ksc-room-window-dock-menu button").Single(button => button.TextContent.Contains("گفت‌وگو", StringComparison.Ordinal));
+        Assert.Equal("گفت‌وگو", dockChatButton.TextContent.Trim());
+
+        cut.Find("button[aria-label='گفت‌وگوی جلسه']").Click();
+        cut.WaitForAssertion(() => Assert.Contains("پیام قبلی", cut.Find("[role=log]").TextContent, StringComparison.Ordinal));
+        Assert.Empty(cut.FindAll(".ksc-room-chat.ksc-window-hidden"));
+
+        cut.Find("textarea[aria-label='پیام شما']").Input("<script>alert(1)</script>");
+        cut.Find("form.ksc-room-chat-compose").Submit();
+
+        cut.WaitForAssertion(() => Assert.Contains("<script>alert(1)</script>", cut.Find("[role=log]").TextContent, StringComparison.Ordinal));
+        Assert.Empty(cut.FindAll("[role=log] script"));
+        Assert.Contains(module.Invocations, invocation => invocation.Identifier == "connect");
+        Assert.Contains(module.Invocations, invocation => invocation.Identifier == "scrollChatToBottom");
+    }
+
+    [Fact]
+    public void Guests_do_not_get_the_member_chat_control()
+    {
+        _joinRole = "Guest";
+        SetupModule();
+        var cut = Render<Room>(p => p.Add(c => c.MeetingId, MeetingId));
+        cut.WaitForAssertion(() => Assert.NotEmpty(cut.FindAll("video.ksc-preview")));
+        cut.FindAll("button").First(button => button.TextContent.Contains("ورود به جلسه", StringComparison.Ordinal)).Click();
+        cut.WaitForAssertion(() => Assert.NotEmpty(cut.FindAll("[role=toolbar]")));
+        OpenRoomControls(cut);
+
+        Assert.Empty(cut.FindAll("button[aria-label='گفت‌وگوی جلسه']"));
+    }
+
+    [Fact]
+    public async Task The_room_chat_api_client_uses_the_meeting_scoped_endpoints()
+    {
+        var factory = new CapturingFactory();
+        factory.Handler.Response = new HttpResponseMessage(HttpStatusCode.Created)
+        {
+            Content = new StringContent(JsonSerializer.Serialize(new RoomChatMessageDto(
+                Guid.NewGuid(), 1, Guid.NewGuid(), "سلام", DateTimeOffset.UtcNow, "Visible")), Encoding.UTF8, "application/json")
+        };
+        var client = new RoomApiClient(factory);
+
+        var (message, error) = await client.SendChatMessageAsync(MeetingId, "سلام", CancellationToken.None);
+
+        Assert.Null(error);
+        Assert.Equal("سلام", message?.Text);
+        Assert.EndsWith($"/api/v1/meetings/{MeetingId}/chat", factory.Handler.LastRequest!.RequestUri!.AbsolutePath, StringComparison.Ordinal);
+        Assert.Equal(HttpMethod.Post, factory.Handler.LastRequest.Method);
+    }
+
+    [Fact]
+    public async Task The_room_chat_api_client_reports_authorization_and_room_closed_errors()
+    {
+        var factory = new CapturingFactory();
+        var client = new RoomApiClient(factory);
+        factory.Handler.Response = new HttpResponseMessage(HttpStatusCode.Forbidden);
+
+        var (messages, listError) = await client.ListChatMessagesAsync(MeetingId, 0, CancellationToken.None);
+        Assert.Empty(messages);
+        Assert.Contains("اجازه", listError, StringComparison.Ordinal);
+
+        factory.Handler.Response = new HttpResponseMessage(HttpStatusCode.UnprocessableEntity);
+        var (message, sendError) = await client.SendChatMessageAsync(MeetingId, "سلام", CancellationToken.None);
+        Assert.Null(message);
+        Assert.Contains("امکان‌پذیر نیست", sendError, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("auto", "خودکار")]
+    [InlineData("1080", "1080p")]
+    [InlineData("720", "720p")]
+    [InlineData("480", "480p")]
+    public void The_custom_camera_quality_menu_shows_modes_and_applies_the_selected_mode(string mode, string label)
+    {
+        var module = SetupModule();
+        var cut = Render<Room>(p => p.Add(c => c.MeetingId, MeetingId));
+        cut.WaitForAssertion(() => Assert.NotEmpty(cut.FindAll("video.ksc-preview")));
+        cut.FindAll("button").First(b => b.TextContent.Contains("ورود به جلسه", StringComparison.Ordinal)).Click();
+        cut.WaitForAssertion(() => Assert.NotEmpty(cut.FindAll("[role=toolbar]")));
+        OpenRoomControls(cut);
+
+        cut.Find("button.ksc-room-quality-picker").Click();
+        cut.WaitForAssertion(() => Assert.Single(cut.FindAll(".ksc-room-quality-menu")));
+        var option = cut.FindAll(".ksc-room-quality-menu button[role='menuitemradio']")
+            .Single(button => button.TextContent.Contains(label, StringComparison.Ordinal));
+        option.Click();
+
+        cut.WaitForAssertion(() => Assert.Empty(cut.FindAll(".ksc-room-quality-menu")));
+        Assert.Contains(module.Invocations, invocation => invocation.Identifier == "setVideoQualityMode"
+            && invocation.Arguments[0]?.ToString() == mode);
+    }
+
+    [Fact]
+    public void Quality_controls_remain_available_with_multiple_active_camera_participants()
+    {
+        var module = SetupModule();
+        var cut = Render<Room>(p => p.Add(c => c.MeetingId, MeetingId));
+        cut.WaitForAssertion(() => Assert.NotEmpty(cut.FindAll("video.ksc-preview")));
+        cut.FindAll("button").First(b => b.TextContent.Contains("ورود به جلسه", StringComparison.Ordinal)).Click();
+        cut.WaitForAssertion(() => Assert.NotEmpty(cut.FindAll("[role=toolbar]")));
+        OpenRoomControls(cut);
+        cut.InvokeAsync(() => cut.Instance.OnParticipants(
+        [
+            new Room.RoomParticipant("local", "من", true, true),
+            new Room.RoomParticipant("remote-1", "شرکت‌کنندهٔ اول", false, true),
+            new Room.RoomParticipant("remote-2", "شرکت‌کنندهٔ دوم", false, true),
+            new Room.RoomParticipant("remote-3", "شرکت‌کنندهٔ سوم", false, true),
+        ]));
+        cut.Find(".ksc-room-roster-toggle").Click();
+
+        cut.WaitForAssertion(() => Assert.Equal(4, cut.FindAll(".ksc-room-roster-list > li").Count));
+        cut.Find("button.ksc-room-quality-picker").Click();
+        cut.FindAll(".ksc-room-quality-menu button[role='menuitemradio']")
+            .Single(button => button.TextContent.Contains("1080p", StringComparison.Ordinal)).Click();
+
+        cut.WaitForAssertion(() => Assert.Empty(cut.FindAll(".ksc-room-quality-menu")));
+        Assert.Contains(module.Invocations, invocation => invocation.Identifier == "setVideoQualityMode");
+        Assert.Contains(cut.FindAll(".ksc-room-roster-list > li"), item => item.TextContent.Contains("شرکت‌کنندهٔ سوم", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void Quality_details_can_be_dismissed_without_reopening_the_quality_button()
+    {
+        SetupModule();
+        var cut = Render<Room>(p => p.Add(c => c.MeetingId, MeetingId));
+        cut.WaitForAssertion(() => Assert.NotEmpty(cut.FindAll("video.ksc-preview")));
+        cut.FindAll("button").First(b => b.TextContent.Contains("ورود به جلسه", StringComparison.Ordinal)).Click();
+        cut.WaitForAssertion(() => Assert.NotEmpty(cut.FindAll("[role=toolbar]")));
+        OpenRoomControls(cut);
+
+        cut.Find("button.ksc-room-quality-info").Click();
+        cut.WaitForAssertion(() => Assert.Single(cut.FindAll(".ksc-room-quality-details")));
+        cut.Find(".ksc-room-quality-details-heading button").Click();
+
+        cut.WaitForAssertion(() => Assert.Empty(cut.FindAll(".ksc-room-quality-details")));
+    }
+
+    [Fact]
+    public void Quality_menu_can_be_dismissed_by_clicking_outside_it()
+    {
+        SetupModule();
+        var cut = Render<Room>(p => p.Add(c => c.MeetingId, MeetingId));
+        cut.WaitForAssertion(() => Assert.NotEmpty(cut.FindAll("video.ksc-preview")));
+        cut.FindAll("button").First(b => b.TextContent.Contains("ورود به جلسه", StringComparison.Ordinal)).Click();
+        cut.WaitForAssertion(() => Assert.NotEmpty(cut.FindAll("[role=toolbar]")));
+        OpenRoomControls(cut);
+
+        cut.Find("button.ksc-room-quality-picker").Click();
+        cut.WaitForAssertion(() => Assert.Single(cut.FindAll(".ksc-room-quality-menu")));
+        cut.Find("button.ksc-room-quality-dismiss").Click();
+
+        cut.WaitForAssertion(() => Assert.Empty(cut.FindAll(".ksc-room-quality-menu")));
+    }
+
+    [Fact]
+    public void Quality_menu_can_be_dismissed_with_escape()
+    {
+        SetupModule();
+        var cut = Render<Room>(p => p.Add(c => c.MeetingId, MeetingId));
+        cut.WaitForAssertion(() => Assert.NotEmpty(cut.FindAll("video.ksc-preview")));
+        cut.FindAll("button").First(b => b.TextContent.Contains("ورود به جلسه", StringComparison.Ordinal)).Click();
+        cut.WaitForAssertion(() => Assert.NotEmpty(cut.FindAll("[role=toolbar]")));
+        OpenRoomControls(cut);
+
+        var qualityControls = cut.Find(".ksc-room-quality-controls");
+        cut.Find("button.ksc-room-quality-picker").Click();
+        cut.WaitForAssertion(() => Assert.Single(cut.FindAll(".ksc-room-quality-menu")));
+        qualityControls.KeyDown(new Microsoft.AspNetCore.Components.Web.KeyboardEventArgs { Key = "Escape" });
+
+        cut.WaitForAssertion(() => Assert.Empty(cut.FindAll(".ksc-room-quality-menu")));
     }
 
     [Fact]
@@ -150,10 +411,11 @@ public sealed class RoomTests : BunitContext, IAsyncLifetime
         cut.WaitForAssertion(() => Assert.NotEmpty(cut.FindAll("video.ksc-preview")));
         cut.FindAll("button").First(b => b.TextContent.Contains("ورود به جلسه", StringComparison.Ordinal)).Click();
         cut.WaitForAssertion(() => Assert.NotEmpty(cut.FindAll("[role=toolbar]")));
+        OpenRoomControls(cut);
 
-        Assert.DoesNotContain(cut.FindAll("button"), b => b.TextContent.Contains("بی‌صدا کردن همه", StringComparison.Ordinal));
-        Assert.Contains(cut.FindAll("button"), b => b.TextContent.Contains("ضبط برای من", StringComparison.Ordinal));
-        Assert.DoesNotContain(cut.FindAll("button"), b => b.TextContent.Contains("ضبط سروری جلسه", StringComparison.Ordinal));
+        Assert.DoesNotContain(cut.FindAll("button"), b => b.GetAttribute("title") == "بی‌صدا کردن همهٔ شرکت‌کنندگان");
+        Assert.Contains(cut.FindAll("button"), b => b.GetAttribute("title") == "ضبط برای من");
+        Assert.DoesNotContain(cut.FindAll("button"), b => b.GetAttribute("title") == "ضبط سروری جلسه");
     }
 
     [Fact]
@@ -167,8 +429,9 @@ public sealed class RoomTests : BunitContext, IAsyncLifetime
         cut.WaitForAssertion(() => Assert.NotEmpty(cut.FindAll("video.ksc-preview")));
         cut.FindAll("button").First(b => b.TextContent.Contains("ورود به جلسه", StringComparison.Ordinal)).Click();
         cut.WaitForAssertion(() => Assert.NotEmpty(cut.FindAll("[role=toolbar]")));
+        OpenRoomControls(cut);
 
-        cut.FindAll("button").First(b => b.TextContent.Contains("ضبط برای من", StringComparison.Ordinal)).Click();
+        cut.Find("button[title='ضبط برای من']").Click();
 
         cut.WaitForAssertion(() => Assert.Contains("ذخیره روی دستگاه شما", cut.Markup, StringComparison.Ordinal));
         Assert.Contains(module.Invocations, invocation => invocation.Identifier == "startLocalRecording");
@@ -183,14 +446,69 @@ public sealed class RoomTests : BunitContext, IAsyncLifetime
         cut.WaitForAssertion(() => Assert.NotEmpty(cut.FindAll("video.ksc-preview")));
         cut.FindAll("button").First(b => b.TextContent.Contains("ورود به جلسه", StringComparison.Ordinal)).Click();
         cut.WaitForAssertion(() => Assert.NotEmpty(cut.FindAll("[role=toolbar]")));
+        OpenRoomControls(cut);
         cut.InvokeAsync(() => cut.Instance.OnParticipants(
         [
             new Room.RoomParticipant("u-host", "برگزارکننده", true, true),
             new Room.RoomParticipant("u-member", "شرکت‌کننده", false, false),
         ]));
+        cut.Find(".ksc-room-roster-toggle").Click();
 
         cut.WaitForAssertion(() => Assert.Contains("ksc-mic-off-icon", cut.Markup, StringComparison.Ordinal));
         Assert.Contains("aria-label=\"میکروفون بی‌صدا\"", cut.Markup, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void The_room_microphone_control_and_local_participant_status_stay_in_sync()
+    {
+        _joinRole = "Participant";
+        SetupModule();
+        var cut = Render<Room>(p => p.Add(c => c.MeetingId, MeetingId));
+        cut.WaitForAssertion(() => Assert.NotEmpty(cut.FindAll("video.ksc-preview")));
+        cut.FindAll("button").First(button => button.TextContent.Contains("ورود به جلسه", StringComparison.Ordinal)).Click();
+        cut.WaitForAssertion(() => Assert.NotEmpty(cut.FindAll("[role=toolbar]")));
+        OpenRoomControls(cut);
+
+        cut.InvokeAsync(() => cut.Instance.OnParticipants(
+        [
+            new Room.RoomParticipant("u-member", "شرکت‌کننده", true, false),
+            new Room.RoomParticipant("u-host", "برگزارکننده", false, false),
+        ]));
+
+        cut.WaitForAssertion(() =>
+        {
+            Assert.Equal("off", cut.Find("button[aria-label='میکروفون']").GetAttribute("data-microphone-state"));
+            Assert.Contains("ksc-room-mic-state off", cut.Find("li").OuterHtml, StringComparison.Ordinal);
+        });
+
+        cut.InvokeAsync(() => cut.Instance.OnParticipants(
+        [
+            new Room.RoomParticipant("u-member", "شرکت‌کننده", true, true),
+            new Room.RoomParticipant("u-host", "برگزارکننده", false, false),
+        ]));
+
+        cut.WaitForAssertion(() =>
+        {
+            Assert.Equal("on", cut.Find("button[aria-label='میکروفون']").GetAttribute("data-microphone-state"));
+            Assert.Contains("ksc-room-mic-state on", cut.Find("li").OuterHtml, StringComparison.Ordinal);
+        });
+    }
+
+    [Fact]
+    public void A_mute_all_notice_never_marks_the_presenter_muted()
+    {
+        SetupModule();
+        var cut = Render<Room>(p => p.Add(c => c.MeetingId, MeetingId));
+        cut.WaitForAssertion(() => Assert.NotEmpty(cut.FindAll("video.ksc-preview")));
+        cut.FindAll("button").First(button => button.TextContent.Contains("ورود به جلسه", StringComparison.Ordinal)).Click();
+        cut.WaitForAssertion(() => Assert.NotEmpty(cut.FindAll("[role=toolbar]")));
+        OpenRoomControls(cut);
+
+        cut.InvokeAsync(() => cut.Instance.OnMuteAllNotice());
+
+        var microphone = cut.Find("button[aria-label='میکروفون']");
+        Assert.DoesNotContain("disabled", microphone.OuterHtml, StringComparison.Ordinal);
+        Assert.DoesNotContain("بی‌صدا شدند. برای صحبت", cut.Markup, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -202,18 +520,30 @@ public sealed class RoomTests : BunitContext, IAsyncLifetime
         cut.WaitForAssertion(() => Assert.NotEmpty(cut.FindAll("video.ksc-preview")));
         cut.FindAll("button").First(b => b.TextContent.Contains("ورود به جلسه", StringComparison.Ordinal)).Click();
         cut.WaitForAssertion(() => Assert.NotEmpty(cut.FindAll("[role=toolbar]")));
+        OpenRoomControls(cut);
 
         cut.InvokeAsync(() => cut.Instance.OnMuteAllNotice());
 
         cut.WaitForAssertion(() => Assert.Contains("برگزارکننده میکروفن‌ها را بی‌صدا کرده است", cut.Markup, StringComparison.Ordinal));
-        cut.FindAll("button").First(b => b.TextContent.Contains("درخواست صحبت", StringComparison.Ordinal)).Click();
+        cut.Find("button[title='درخواست صحبت']").Click();
 
         Assert.Contains("درخواست صحبت", cut.Markup, StringComparison.Ordinal);
         Assert.Contains(JSInterop.Invocations, invocation => invocation.Identifier == "requestPermission" && Equals(invocation.Arguments[0], "speak"));
+
+        cut.InvokeAsync(() => cut.Instance.OnPermissionRequestDeliveryFailed("speak"));
+
+        cut.WaitForAssertion(() => Assert.Contains("درخواست صحبت", cut.Find("button[aria-label='درخواست صحبت']").GetAttribute("title"), StringComparison.Ordinal));
+
+        cut.Find("button[title='درخواست صحبت']").Click();
+        Assert.Equal(2, JSInterop.Invocations.Count(invocation => invocation.Identifier == "requestPermission" && Equals(invocation.Arguments[0], "speak")));
+
+        cut.InvokeAsync(() => cut.Instance.OnPermissionRequestDeliveryAcknowledged("speak"));
+
         cut.InvokeAsync(() => cut.Instance.OnParticipants(
         [
             new Room.RoomParticipant("u-member", "شرکت‌کننده", true, false),
         ]));
+        cut.Find(".ksc-room-roster-toggle").Click();
         cut.WaitForAssertion(() => Assert.Contains("ksc-raised-hand", cut.Markup, StringComparison.Ordinal));
 
         cut.InvokeAsync(() => cut.Instance.OnSpeakDecision(true));
@@ -230,12 +560,39 @@ public sealed class RoomTests : BunitContext, IAsyncLifetime
         cut.WaitForAssertion(() => Assert.NotEmpty(cut.FindAll("video.ksc-preview")));
         cut.FindAll("button").First(b => b.TextContent.Contains("ورود به جلسه", StringComparison.Ordinal)).Click();
         cut.WaitForAssertion(() => Assert.NotEmpty(cut.FindAll("[role=toolbar]")));
+        OpenRoomControls(cut);
 
         cut.InvokeAsync(() => cut.Instance.OnPermissionRequest("u-member", "شرکت‌کننده", "speak"));
 
         Assert.Contains("شرکت‌کننده", cut.Markup, StringComparison.Ordinal);
-        Assert.Contains("✋", cut.Markup, StringComparison.Ordinal);
-        var allow = cut.FindAll("button").First(button => button.TextContent.Contains("اجازهٔ صحبت", StringComparison.Ordinal));
+        Assert.Contains("درخواست دسترسی جدید", cut.Markup, StringComparison.Ordinal);
+        Assert.DoesNotContain("ksc-window-hidden", cut.Find(".ksc-room-roster").GetAttribute("class"), StringComparison.Ordinal);
+        Assert.DoesNotContain(cut.FindAll(".ksc-room-tools-controls .ksc-permission-requests"), _ => true);
+        Assert.Contains("ksc-room-request-card", cut.Markup, StringComparison.Ordinal);
+        Assert.Empty(cut.FindAll(".ksc-room-bar .ksc-room-request-list, .ksc-room-bar .ksc-room-request-card"));
+        Assert.NotNull(cut.Find(".ksc-room-request-list").Closest(".ksc-room-roster"));
+        var allow = cut.Find("button[aria-label='تأیید درخواست صحبت برای شرکت‌کننده']");
+        allow.Click();
+
+        cut.WaitForAssertion(() => Assert.Contains(JSInterop.Invocations, invocation => invocation.Identifier == "decidePermission"
+            && Equals(invocation.Arguments[0], "u-member") && Equals(invocation.Arguments[1], "speak") && Equals(invocation.Arguments[2], true)));
+    }
+
+    [Fact]
+    public void The_presenter_can_see_and_decide_requests_even_when_room_management_flag_is_false()
+    {
+        _joinCanManageRoom = false;
+        SetupModule();
+        var cut = Render<Room>(p => p.Add(c => c.MeetingId, MeetingId));
+        cut.WaitForAssertion(() => Assert.NotEmpty(cut.FindAll("video.ksc-preview")));
+        cut.FindAll("button").First(b => b.TextContent.Contains("ورود به جلسه", StringComparison.Ordinal)).Click();
+        cut.WaitForAssertion(() => Assert.NotEmpty(cut.FindAll("[role=toolbar]")));
+        OpenRoomControls(cut);
+
+        cut.InvokeAsync(() => cut.Instance.OnPermissionRequest("u-member", "شرکت‌کننده", "speak"));
+
+        cut.WaitForAssertion(() => Assert.Contains("ksc-room-request-card", cut.Markup, StringComparison.Ordinal));
+        var allow = cut.Find("button[aria-label='تأیید درخواست صحبت برای شرکت‌کننده']");
         allow.Click();
 
         cut.WaitForAssertion(() => Assert.Contains(JSInterop.Invocations, invocation => invocation.Identifier == "decidePermission"
@@ -285,10 +642,14 @@ public sealed class RoomTests : BunitContext, IAsyncLifetime
 
         cut.FindAll("button").First(b => b.TextContent.Contains("ورود به جلسه", StringComparison.Ordinal)).Click();
         cut.WaitForAssertion(() => Assert.NotEmpty(cut.FindAll("[role=toolbar]")));
-        cut.FindAll("button").First(b => b.TextContent.Contains("خروج", StringComparison.Ordinal)).Click();
+        OpenRoomControls(cut);
+        cut.Find("button[title='خروج از جلسه']").Click();
 
         cut.WaitForAssertion(() => Assert.Contains("از جلسه خارج شدید", cut.Find("[role=status]").TextContent, StringComparison.Ordinal));
         Assert.DoesNotContain(cut.FindAll("button"), b => b.TextContent.Contains("اتصال دوباره", StringComparison.Ordinal));
+        Assert.Contains(cut.FindAll("a"), link => link.GetAttribute("href") == "/"
+            && link.TextContent.Contains("بازگشت به صفحهٔ اصلی", StringComparison.Ordinal));
+        Assert.Contains(cut.FindAll("button"), button => button.TextContent.Contains("آماده‌سازی برای ورود دوباره", StringComparison.Ordinal));
     }
 
     [Fact]
@@ -299,6 +660,8 @@ public sealed class RoomTests : BunitContext, IAsyncLifetime
         cut.WaitForAssertion(() => Assert.NotEmpty(cut.FindAll("video.ksc-preview")));
         cut.FindAll("button").First(b => b.TextContent.Contains("ورود به جلسه", StringComparison.Ordinal)).Click();
         cut.WaitForAssertion(() => Assert.NotEmpty(cut.FindAll("[role=toolbar]")));
+        OpenRoomControls(cut);
+        cut.Find(".ksc-room-roster-toggle").Click();
 
         cut.InvokeAsync(() => cut.Instance.OnParticipants(
         [
@@ -324,13 +687,64 @@ public sealed class RoomTests : BunitContext, IAsyncLifetime
         var cut = Render<Room>(p => p.Add(c => c.MeetingId, MeetingId));
         cut.WaitForAssertion(() => Assert.NotEmpty(cut.FindAll("video.ksc-preview")));
         cut.FindAll("button").First(b => b.TextContent.Contains("ورود به جلسه", StringComparison.Ordinal)).Click();
-        cut.WaitForAssertion(() => Assert.NotEmpty(cut.FindAll(".ksc-room-roster-toggle")));
+        cut.WaitForAssertion(() => Assert.NotEmpty(cut.FindAll("[role=toolbar]")));
+        OpenRoomControls(cut);
+        cut.InvokeAsync(() => cut.Instance.OnParticipants([new Room.RoomParticipant("local-user", "سارا", true, true)]));
+        cut.Find(".ksc-room-roster-toggle").Click();
+        cut.WaitForAssertion(() => Assert.Empty(cut.FindAll(".ksc-room-roster.ksc-window-hidden")));
 
         cut.Find(".ksc-room-roster-toggle").Click();
-        cut.WaitForAssertion(() => Assert.Empty(cut.FindAll("[aria-label='شرکت‌کنندگان جلسه']")));
+        cut.WaitForAssertion(() => Assert.Single(cut.FindAll(".ksc-room-roster.ksc-window-hidden")));
 
         cut.Find(".ksc-room-roster-toggle").Click();
-        cut.WaitForAssertion(() => Assert.Single(cut.FindAll("[aria-label='شرکت‌کنندگان جلسه']")));
+        cut.WaitForAssertion(() => Assert.Empty(cut.FindAll(".ksc-room-roster.ksc-window-hidden")));
+    }
+
+    [Fact]
+    public void Participant_and_chat_windows_close_from_their_titlebar_buttons()
+    {
+        var module = SetupModule();
+        var cut = Render<Room>(p => p.Add(c => c.MeetingId, MeetingId));
+        cut.WaitForAssertion(() => Assert.NotEmpty(cut.FindAll("video.ksc-preview")));
+        cut.FindAll("button").First(button => button.TextContent.Contains("ورود به جلسه", StringComparison.Ordinal)).Click();
+        cut.WaitForAssertion(() => Assert.NotEmpty(cut.FindAll(".ksc-room-window-dock")));
+        OpenRoomControls(cut);
+
+        cut.Find(".ksc-room-window-dock-toggle").Click();
+        cut.FindAll(".ksc-room-window-dock-menu button").Single(button => button.TextContent.Contains("شرکت‌کنندگان", StringComparison.Ordinal)).Click();
+        cut.FindAll(".ksc-room-window-dock-menu button").Single(button => button.TextContent.Contains("گفت‌وگو", StringComparison.Ordinal)).Click();
+        cut.WaitForAssertion(() =>
+        {
+            Assert.Empty(cut.FindAll(".ksc-room-roster.ksc-window-hidden"));
+            Assert.Empty(cut.FindAll(".ksc-room-chat.ksc-window-hidden"));
+        });
+
+        cut.Find(".ksc-room-roster button[aria-label='بستن پنجره']").Click();
+        cut.Find(".ksc-room-chat button[aria-label='بستن گفت‌وگو']").Click();
+
+        cut.WaitForAssertion(() =>
+        {
+            Assert.Single(cut.FindAll(".ksc-room-roster.ksc-window-hidden"));
+            Assert.Single(cut.FindAll(".ksc-room-chat.ksc-window-hidden"));
+        });
+
+        cut.FindAll(".ksc-room-window-dock-menu button").Single(button => button.TextContent.Contains("شرکت‌کنندگان", StringComparison.Ordinal)).Click();
+        cut.FindAll(".ksc-room-window-dock-menu button").Single(button => button.TextContent.Contains("گفت‌وگو", StringComparison.Ordinal)).Click();
+        cut.WaitForAssertion(() =>
+        {
+            Assert.Empty(cut.FindAll(".ksc-room-roster.ksc-window-hidden"));
+            Assert.Empty(cut.FindAll(".ksc-room-chat.ksc-window-hidden"));
+        });
+        var restoredWindows = module.Invocations
+            .Where(invocation => invocation.Identifier == "restoreRoomWindow")
+            .Select(invocation => invocation.Arguments[0] as string)
+            .TakeLast(2);
+        Assert.Equal(["participants", "chat"], restoredWindows);
+
+        cut.Find(".ksc-room-chat button[aria-label='کوچک‌کردن پنجره']").Click();
+        Assert.Contains(module.Invocations, invocation => invocation.Identifier == "setRoomWindowState"
+            && invocation.Arguments[0] as string == "chat"
+            && invocation.Arguments[1] as string == "minimize");
     }
 
     [Fact]
@@ -341,12 +755,13 @@ public sealed class RoomTests : BunitContext, IAsyncLifetime
         cut.WaitForAssertion(() => Assert.NotEmpty(cut.FindAll("video.ksc-preview")));
         cut.FindAll("button").First(b => b.TextContent.Contains("ورود به جلسه", StringComparison.Ordinal)).Click();
         cut.WaitForAssertion(() => Assert.NotEmpty(cut.FindAll("[role=toolbar]")));
+        OpenRoomControls(cut);
 
         cut.InvokeAsync(() => cut.Instance.OnScreenShare(true));
-        cut.WaitForAssertion(() => Assert.Contains(cut.FindAll("button"), b => b.TextContent.Contains("توقف اشتراک", StringComparison.Ordinal)));
+        cut.WaitForAssertion(() => Assert.Contains(cut.FindAll("button"), b => b.GetAttribute("title") == "توقف اشتراک صفحه"));
 
         cut.InvokeAsync(() => cut.Instance.OnScreenShare(false));
-        cut.WaitForAssertion(() => Assert.Contains(cut.FindAll("button"), b => b.TextContent.Contains("اشتراک صفحه", StringComparison.Ordinal)));
+        cut.WaitForAssertion(() => Assert.Contains(cut.FindAll("button"), b => b.GetAttribute("title") == "اشتراک صفحه"));
     }
 
     [Fact]
@@ -431,6 +846,7 @@ public sealed class RoomTests : BunitContext, IAsyncLifetime
         Assert.Equal(false, connect.Arguments[7]);
         Assert.Equal("u-host", connect.Arguments[8]);
         Assert.Equal(true, connect.Arguments[9]);
+        Assert.Contains(module.Invocations, invocation => invocation.Identifier == "initializeRoomWindows");
     }
 
     private static (bool Video, bool Audio) LastPreviewRequest(BunitJSModuleInterop module)

@@ -26,6 +26,9 @@ public sealed class ConflictsApiTests : IClassFixture<WebApplicationFactory<Prog
     private readonly Guid _org2 = Guid.NewGuid();
     private readonly Guid _orgB = Guid.NewGuid();
     private readonly Guid _member = Guid.NewGuid();
+    private readonly Guid _committeeId;
+    private readonly Guid _committeeId2;
+    private readonly Guid _committeeIdB;
     private readonly HttpClient _client;
 
     public ConflictsApiTests(WebApplicationFactory<Program> factory)
@@ -48,6 +51,10 @@ public sealed class ConflictsApiTests : IClassFixture<WebApplicationFactory<Prog
         members.Add(new Membership(_tenantA.Id, _member, [Roles.Participant]));
         members.Add(new Membership(_tenantB.Id, _orgB, [Roles.MeetingOrganizer]));
 
+        _committeeId = MeetingTestData.AddCommittee(app.Services, _tenantA, _org1);
+        _committeeId2 = MeetingTestData.AddCommittee(app.Services, _tenantA, _org2);
+        _committeeIdB = MeetingTestData.AddCommittee(app.Services, _tenantB, _orgB);
+
         _client = app.CreateClient(new() { AllowAutoRedirect = false });
     }
 
@@ -65,7 +72,7 @@ public sealed class ConflictsApiTests : IClassFixture<WebApplicationFactory<Prog
     }
 
     private Task<HttpResponseMessage> Create(Guid organizer, DateTimeOffset start, DateTimeOffset end, bool allow = false, Tenant? tenant = null) =>
-        Send(HttpMethod.Post, "/api/v1/meetings", tenant ?? _tenantA, organizer, new { title = "Board", mode = "Online", start, end, allowConflicts = allow });
+        Send(HttpMethod.Post, "/api/v1/meetings", tenant ?? _tenantA, organizer, new { title = "Board", mode = "Online", start, end, allowConflicts = allow, committeeId = tenant?.Id == _tenantB.Id ? _committeeIdB : organizer == _org2 ? _committeeId2 : _committeeId });
 
     private static async Task<MeetingDto> Read(HttpResponseMessage response) =>
         (await response.Content.ReadFromJsonAsync<MeetingDto>(Json))!;
@@ -126,9 +133,9 @@ public sealed class ConflictsApiTests : IClassFixture<WebApplicationFactory<Prog
         var b = await Read(await Create(_org1, Start.AddHours(3), Start.AddHours(4)));
 
         var onto = await Send(HttpMethod.Put, $"/api/v1/meetings/{b.Id}", _tenantA, _org1,
-            new { expectedVersion = b.Version, title = "b", mode = "Online", start = Start.AddMinutes(30), end = Start.AddHours(2) });
+            new { expectedVersion = b.Version, title = "b", mode = "Online", start = Start.AddMinutes(30), end = Start.AddHours(2), committeeId = _committeeId });
         var within = await Send(HttpMethod.Put, $"/api/v1/meetings/{a.Id}", _tenantA, _org1,
-            new { expectedVersion = a.Version, title = "a", mode = "Online", start = Start.AddMinutes(15), end = Start.AddMinutes(45) });
+            new { expectedVersion = a.Version, title = "a", mode = "Online", start = Start.AddMinutes(15), end = Start.AddMinutes(45), committeeId = _committeeId });
 
         Assert.Equal(HttpStatusCode.Conflict, onto.StatusCode);
         Assert.Equal(HttpStatusCode.OK, within.StatusCode);
@@ -141,7 +148,7 @@ public sealed class ConflictsApiTests : IClassFixture<WebApplicationFactory<Prog
         var b = await Read(await Create(_org1, Start.AddHours(3), Start.AddHours(4)));
 
         await Send(HttpMethod.Put, $"/api/v1/meetings/{b.Id}", _tenantA, _org1,
-            new { expectedVersion = b.Version, title = "b", mode = "Online", start = Start, end = Start.AddHours(1) });
+            new { expectedVersion = b.Version, title = "b", mode = "Online", start = Start, end = Start.AddHours(1), committeeId = _committeeId });
         var reread = await Read(await Send(HttpMethod.Get, $"/api/v1/meetings/{b.Id}", _tenantA, _org1));
 
         Assert.Equal(Start.AddHours(3), reread.StartUtc);
@@ -172,7 +179,7 @@ public sealed class ConflictsApiTests : IClassFixture<WebApplicationFactory<Prog
         await Send(HttpMethod.Post, $"/api/v1/meetings/{b.Id}/participants/internal", _tenantA, _org2, new { userId = _member });
 
         var move = await Send(HttpMethod.Put, $"/api/v1/meetings/{b.Id}", _tenantA, _org2,
-            new { expectedVersion = b.Version, title = "b", mode = "Online", start = Start, end = Start.AddHours(1) });
+            new { expectedVersion = b.Version, title = "b", mode = "Online", start = Start, end = Start.AddHours(1), committeeId = _committeeId2 });
 
         Assert.Equal(HttpStatusCode.Conflict, move.StatusCode);
     }

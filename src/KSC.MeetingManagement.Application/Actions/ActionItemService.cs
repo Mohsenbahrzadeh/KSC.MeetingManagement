@@ -238,17 +238,16 @@ public sealed class ActionItemService(
     {
         if (await memberships.FindAsync(tenant.RequiredTenantId, user.RequiredUserId, cancellationToken) is not { IsActive: true } membership)
             return false;
-        if (membership.HasRole(Roles.TenantOwner) || membership.HasRole(Roles.TenantAdministrator)) return true;
-
         if (meeting.CommitteeId is { } committeeId)
         {
-            // Action managers on committee meetings must hold a committee management role.
+            // Tenant-wide administrator roles do not grant access to committee action items.
             var committee = await committees.GetAsync(committeeId, cancellationToken);
             return committee is { IsActive: true } && committee.Members.Any(member =>
                 member.UserId == user.RequiredUserId && member.Role is CommitteeRole.Chair or CommitteeRole.Secretary);
         }
 
-        return meeting.OrganizerId == user.RequiredUserId && membership.HasRole(Roles.MeetingOrganizer)
+        return membership.HasRole(Roles.TenantOwner) || membership.HasRole(Roles.TenantAdministrator)
+            || meeting.OrganizerId == user.RequiredUserId && membership.HasRole(Roles.MeetingOrganizer)
             || meeting.CommitteeId is null && membership.HasRole(Roles.Secretary);
     }
 

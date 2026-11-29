@@ -448,6 +448,10 @@ public sealed class KscDbContext(DbContextOptions<KscDbContext> options, ITenant
             b.Property(p => p.MeetingId).IsRequired();
             b.Property(p => p.Kind).HasConversion<string>().HasMaxLength(20);
             b.Property(p => p.Status).HasConversion<string>().HasMaxLength(20);
+            b.Property(p => p.WhiteboardPermissionGranted).IsRequired();
+            b.Property(p => p.MicrophonePermissionGranted).IsRequired();
+            b.Property(p => p.ScreenSharePermissionGranted).IsRequired();
+            b.Property(p => p.FileSharePermissionGranted).IsRequired();
             b.Property(p => p.GuestName).HasMaxLength(200);
             b.Property(p => p.GuestEmail).HasMaxLength(320);
             b.Property(p => p.InviteTokenHash).HasMaxLength(64);

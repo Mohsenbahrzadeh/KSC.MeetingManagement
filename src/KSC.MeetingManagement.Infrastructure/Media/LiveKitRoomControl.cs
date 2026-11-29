@@ -73,15 +73,15 @@ public sealed class LiveKitRoomControl(HttpClient http, MediaOptions options, Ti
 
     public async Task SetParticipantPublishSourcePermissionAsync(string room, string identity, string source, bool allowed, CancellationToken cancellationToken)
     {
+        if (source is not ("MICROPHONE" or "SCREEN_SHARE")) throw new ArgumentOutOfRangeException(nameof(source));
         using var current = await CallAsync("ListParticipants", room, new Dictionary<string, object?> { ["room"] = room }, cancellationToken);
         if (current?.RootElement.TryGetProperty("participants", out var participants) != true
             || participants.ValueKind != JsonValueKind.Array
             || !participants.EnumerateArray().Any(p => p.TryGetProperty("identity", out var value) && value.GetString() == identity))
         {
-            throw new HttpRequestException("The participant is not currently present in the LiveKit room.");
+            return;
         }
 
-        if (source is not ("MICROPHONE" or "SCREEN_SHARE")) throw new ArgumentOutOfRangeException(nameof(source));
         var participant = participants.EnumerateArray().First(p => p.TryGetProperty("identity", out var value) && value.GetString() == identity);
         var sources = new HashSet<string>(StringComparer.Ordinal) { "CAMERA" };
         if (participant.TryGetProperty("permission", out var existingPermission)
@@ -93,8 +93,16 @@ public sealed class LiveKitRoomControl(HttpClient http, MediaOptions options, Ti
                 if (existingSource.GetString() is { } value) sources.Add(value);
             }
         }
-        if (allowed) sources.Add(source);
-        else sources.Remove(source);
+        if (allowed)
+        {
+            sources.Add(source);
+        }
+        else
+        {
+            sources.Remove(source);
+            if (source == "MICROPHONE") sources.Remove("MICROPHONE");
+            if (source == "SCREEN_SHARE") sources.Remove("SCREEN_SHARE_AUDIO");
+        }
         _ = await CallAsync("UpdateParticipant", room, new Dictionary<string, object?>
         {
             ["room"] = room,

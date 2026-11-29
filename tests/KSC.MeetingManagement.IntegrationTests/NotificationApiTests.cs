@@ -37,6 +37,7 @@ public sealed class NotificationApiTests : IClassFixture<WebApplicationFactory<P
     private readonly Guid _member2 = Guid.NewGuid();
     private readonly Guid _secretary = Guid.NewGuid();
     private readonly Guid _noAddress = Guid.NewGuid();
+    private Guid _committeeId;
     private readonly WebApplicationFactory<Program> _baseFactory;
     private readonly WebApplicationFactory<Program> _factory;
     private readonly HttpClient _client;
@@ -111,6 +112,7 @@ public sealed class NotificationApiTests : IClassFixture<WebApplicationFactory<P
         members.Add(new Membership(_tenant.Id, _member2, [Roles.Participant]));
         members.Add(new Membership(_tenant.Id, _secretary, [Roles.Secretary]));
         members.Add(new Membership(_tenant.Id, _noAddress, [Roles.Participant]));
+        _committeeId = MeetingTestData.AddCommittee(app.Services, _tenant, _organizer, _secretary);
         return app;
     }
 
@@ -140,10 +142,11 @@ public sealed class NotificationApiTests : IClassFixture<WebApplicationFactory<P
 
     private async Task<MeetingDto> Meeting(bool scheduled = true, string title = "هیئت مدیره")
     {
+        _ = Client;
         var start = _clock.Now.AddDays(2);
         var body = scheduled
-            ? (object)new { title, mode = "Online", start, end = start.AddHours(1), allowConflicts = true }
-            : new { title, mode = "Online" };
+            ? (object)new { title, mode = "Online", start, end = start.AddHours(1), allowConflicts = true, committeeId = _committeeId }
+            : new { title, mode = "Online", committeeId = _committeeId };
         var response = await Send(HttpMethod.Post, "/api/v1/meetings", _organizer, body);
         Assert.Equal(HttpStatusCode.Created, response.StatusCode);
         return (await response.Content.ReadFromJsonAsync<MeetingDto>(Json))!;
@@ -364,7 +367,7 @@ public sealed class NotificationApiTests : IClassFixture<WebApplicationFactory<P
         SeedMembers(app);
         var client = app.CreateClient(new() { AllowAutoRedirect = false });
         var start = _clock.Now.AddDays(2);
-        var created = await Send(HttpMethod.Post, "/api/v1/meetings", _organizer, new { title = "x", mode = "Online", start, end = start.AddHours(1) }, client);
+        var created = await Send(HttpMethod.Post, "/api/v1/meetings", _organizer, new { title = "x", mode = "Online", start, end = start.AddHours(1), committeeId = _committeeId }, client);
         var meeting = (await created.Content.ReadFromJsonAsync<MeetingDto>(Json))!;
 
         var add = await Send(HttpMethod.Post, $"/api/v1/meetings/{meeting.Id}/participants/internal", _organizer, new { userId = _member }, client);

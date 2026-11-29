@@ -3,6 +3,7 @@ using KSC.MeetingManagement.Application.Meetings;
 using KSC.MeetingManagement.Application.Participants;
 using KSC.MeetingManagement.Application.Tenants;
 using KSC.MeetingManagement.Domain.Meetings;
+using KSC.MeetingManagement.Domain.Identity;
 
 namespace KSC.MeetingManagement.Application.Media;
 
@@ -31,10 +32,12 @@ public sealed record MediaJoinResult(MediaJoinOutcome Outcome, MediaToken? Token
 public sealed class MediaAccessService(
     IMeetingRepository meetings,
     IParticipantRepository participants,
+    Committees.ICommitteeRepository committees,
     IRoomEntryRepository entries,
     IMediaTokenService tokens,
     MediaOptions options,
     ITenantContext tenant,
+    IMembershipStore memberships,
     ICurrentUser user,
     TimeProvider clock)
 {
@@ -60,9 +63,15 @@ public sealed class MediaAccessService(
 
         var userId = user.RequiredUserId;
         MediaRole? role = null;
+        var isRoomManager = meeting.OrganizerId == userId || await IsCommitteeOfficerAsync(meeting, userId, cancellationToken);
+        var roomManagerIdentities = await RoomManagerIdentitiesAsync(meeting, cancellationToken);
         if (meeting.OrganizerId == userId)
         {
             role = MediaRole.Host;
+        }
+        else if (isRoomManager)
+        {
+            role = MediaRole.RoomManager;
         }
         else
         {
@@ -80,15 +89,32 @@ public sealed class MediaAccessService(
         }
 
         var identity = $"u-{userId:N}";
+        var participantPermissions = await ParticipantPermissionsAsync(meetingId, cancellationToken);
         if (granted == MediaRole.Host)
         {
             // A host is never kept out by the lobby, but a removal is still respected.
             var hostEntry = await entries.FindAsync(meetingId, identity, cancellationToken);
-            return hostEntry?.Status == RoomEntryStatus.Removed ? new MediaJoinResult(MediaJoinOutcome.NotAllowed) : Issue(meeting, identity, displayName, granted);
+            return hostEntry?.Status == RoomEntryStatus.Removed
+                ? new MediaJoinResult(MediaJoinOutcome.NotAllowed)
+                : await Issue(meeting, identity, displayName, granted, canManageRoom: true,
+                roomManagerIdentities: roomManagerIdentities, cancellationToken: cancellationToken);
+        }
+
+        if (granted == MediaRole.RoomManager)
+        {
+            var managerEntry = await entries.FindAsync(meetingId, identity, cancellationToken);
+            return managerEntry?.Status == RoomEntryStatus.Removed
+                ? new MediaJoinResult(MediaJoinOutcome.NotAllowed)
+                : await Issue(meeting, identity, displayName, granted, canManageRoom: true,
+                    roomManagerIdentities: roomManagerIdentities, cancellationToken: cancellationToken);
         }
 
         var gate = await GateAsync(meeting, identity, RoomEntryKind.Member, displayName, options.LobbyForMembers, cancellationToken);
-        return gate == MediaJoinOutcome.Granted ? Issue(meeting, identity, displayName, granted) : new MediaJoinResult(gate);
+        return gate == MediaJoinOutcome.Granted
+            ? await Issue(meeting, identity, displayName, granted, canManageRoom: false, roomManagerIdentities,
+                participantPermissions.Microphone, participantPermissions.ScreenShare,
+                participantPermissions.FileShare.Contains(identity, StringComparer.Ordinal), cancellationToken)
+            : new MediaJoinResult(gate);
     }
 
     /// <summary>
@@ -123,7 +149,12 @@ public sealed class MediaAccessService(
 
         var guestIdentity = $"g-{participant.Id:N}";
         var guestGate = await GateAsync(meeting, guestIdentity, RoomEntryKind.Guest, participant.GuestName, options.LobbyForGuests, cancellationToken);
-        return guestGate == MediaJoinOutcome.Granted ? Issue(meeting, guestIdentity, participant.GuestName, MediaRole.Guest) : new MediaJoinResult(guestGate);
+        var roomManagerIdentities = await RoomManagerIdentitiesAsync(meeting, cancellationToken);
+        return guestGate == MediaJoinOutcome.Granted
+            ? await Issue(meeting, guestIdentity, participant.GuestName, MediaRole.Guest, canManageRoom: false, roomManagerIdentities,
+                participant.MicrophonePermissionGranted ? [guestIdentity] : [], participant.ScreenSharePermissionGranted ? [guestIdentity] : [],
+                participant.FileSharePermissionGranted, cancellationToken)
+            : new MediaJoinResult(guestGate);
     }
 
     /// <summary>
@@ -156,7 +187,10 @@ public sealed class MediaAccessService(
         };
     }
 
-    private MediaJoinResult Issue(Meeting meeting, string identity, string? displayName, MediaRole role)
+    private async Task<MediaJoinResult> Issue(Meeting meeting, string identity, string? displayName, MediaRole role, bool canManageRoom,
+        IReadOnlyList<string>? roomManagerIdentities = null, IReadOnlyList<string>? microphonePermissions = null,
+        IReadOnlyList<string>? screenSharePermissions = null, bool fileSharePermissionGranted = false,
+        CancellationToken cancellationToken = default)
     {
         var check = Check(meeting);
         if (check != MediaJoinOutcome.Granted)
@@ -169,8 +203,91 @@ public sealed class MediaAccessService(
             identity,
             displayName ?? string.Empty,
             role,
-            TimeSpan.FromMinutes(Math.Clamp(options.TokenLifetimeMinutes, 1, MediaOptions.MaxLifetimeMinutes))));
-        return new MediaJoinResult(MediaJoinOutcome.Granted, token with { PresenterIdentity = $"u-{meeting.OrganizerId:N}" });
+            TimeSpan.FromMinutes(Math.Clamp(options.TokenLifetimeMinutes, 1, MediaOptions.MaxLifetimeMinutes)),
+            roomManagerIdentities, microphonePermissions, screenSharePermissions));
+        return new MediaJoinResult(MediaJoinOutcome.Granted, token with
+        {
+            PresenterIdentity = $"u-{meeting.OrganizerId:N}",
+            CanManageRoom = canManageRoom,
+            RoomManagerIdentities = roomManagerIdentities ?? [$"u-{meeting.OrganizerId:N}"],
+            WhiteboardEditorIdentities = await WhiteboardEditorIdentitiesAsync(meeting.Id, cancellationToken),
+            FileShareIdentities = await FileShareIdentitiesAsync(meeting.Id, cancellationToken),
+            MicrophonePermissionGranted = microphonePermissions?.Contains(identity, StringComparer.Ordinal) == true,
+            ScreenSharePermissionGranted = screenSharePermissions?.Contains(identity, StringComparer.Ordinal) == true,
+            FileSharePermissionGranted = fileSharePermissionGranted,
+        });
+    }
+
+    private async Task<IReadOnlyList<string>> WhiteboardEditorIdentitiesAsync(Guid meetingId, CancellationToken cancellationToken)
+    {
+        var identities = new List<string>();
+        foreach (var participant in await participants.ListAsync(meetingId, cancellationToken))
+        {
+            if (participant.WhiteboardPermissionGranted && participant.Status is InvitationStatus.Invited or InvitationStatus.Accepted)
+            {
+                var identity = participant.UserId is { } userId ? $"u-{userId:N}" : $"g-{participant.Id:N}";
+                if (await entries.FindAsync(meetingId, identity, cancellationToken) is not { Status: RoomEntryStatus.Removed or RoomEntryStatus.Denied })
+                    identities.Add(identity);
+            }
+        }
+        return identities;
+    }
+
+    private async Task<IReadOnlyList<string>> FileShareIdentitiesAsync(Guid meetingId, CancellationToken cancellationToken)
+    {
+        var identities = new List<string>();
+        foreach (var participant in await participants.ListAsync(meetingId, cancellationToken))
+        {
+            if (participant.FileSharePermissionGranted && participant.Status is InvitationStatus.Invited or InvitationStatus.Accepted)
+            {
+                var identity = participant.UserId is { } userId ? $"u-{userId:N}" : $"g-{participant.Id:N}";
+                if (await entries.FindAsync(meetingId, identity, cancellationToken) is not { Status: RoomEntryStatus.Removed or RoomEntryStatus.Denied })
+                    identities.Add(identity);
+            }
+        }
+        return identities;
+    }
+
+    private async Task<(IReadOnlyList<string> Microphone, IReadOnlyList<string> ScreenShare, IReadOnlyList<string> FileShare)> ParticipantPermissionsAsync(Guid meetingId, CancellationToken cancellationToken)
+    {
+        var microphone = new List<string>();
+        var screenShare = new List<string>();
+        var fileShare = new List<string>();
+        foreach (var participant in await participants.ListAsync(meetingId, cancellationToken))
+        {
+            if (participant.Status is not (InvitationStatus.Invited or InvitationStatus.Accepted) || participant.UserId is not { } userId) continue;
+            var identity = $"u-{userId:N}";
+            if (participant.MicrophonePermissionGranted) microphone.Add(identity);
+            if (participant.ScreenSharePermissionGranted) screenShare.Add(identity);
+            if (participant.FileSharePermissionGranted) fileShare.Add(identity);
+        }
+        return (microphone, screenShare, fileShare);
+    }
+
+    private async Task<IReadOnlyList<string>> RoomManagerIdentitiesAsync(Meeting meeting, CancellationToken cancellationToken)
+    {
+        var identities = new HashSet<string>(StringComparer.Ordinal) { $"u-{meeting.OrganizerId:N}" };
+        if (meeting.CommitteeId is { } committeeId
+            && await committees.GetAsync(committeeId, cancellationToken) is { IsActive: true } committee)
+        {
+            foreach (var member in committee.Members.Where(member => member.Role is CommitteeRole.Chair or CommitteeRole.Secretary))
+            {
+                if (await memberships.FindAsync(tenant.RequiredTenantId, member.UserId, cancellationToken) is { IsActive: true })
+                    identities.Add($"u-{member.UserId:N}");
+            }
+        }
+
+        return identities.Order(StringComparer.Ordinal).ToArray();
+    }
+
+    private async Task<bool> IsCommitteeOfficerAsync(Meeting meeting, Guid userId, CancellationToken cancellationToken)
+    {
+        if (await memberships.FindAsync(tenant.RequiredTenantId, userId, cancellationToken) is not { IsActive: true }) return false;
+        if (meeting.CommitteeId is not { } committeeId) return false;
+        var committee = await committees.GetAsync(committeeId, cancellationToken);
+        return committee is { IsActive: true }
+            && committee.Members.Any(member => member.UserId == userId
+                && member.Role is CommitteeRole.Secretary or CommitteeRole.Chair);
     }
 
     private MediaJoinOutcome Check(Meeting meeting)

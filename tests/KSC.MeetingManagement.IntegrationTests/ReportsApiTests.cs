@@ -41,6 +41,9 @@ public sealed class ReportsApiTests : IClassFixture<WebApplicationFactory<Progra
     private readonly Guid _participant = Guid.NewGuid();
     private readonly Guid _auditorB = Guid.NewGuid();
     private readonly HttpClient _client;
+    private readonly HashSet<(Guid CommitteeId, Guid UserId)> _committeeOfficerAssignments = [];
+    private readonly Guid _defaultCommittee1;
+    private readonly Guid _defaultCommittee2;
 
     public ReportsApiTests(WebApplicationFactory<Program> factory)
     {
@@ -67,6 +70,9 @@ public sealed class ReportsApiTests : IClassFixture<WebApplicationFactory<Progra
         members.Add(new Membership(_tenantA.Id, _member2, [Roles.Participant]));
         members.Add(new Membership(_tenantA.Id, _participant, [Roles.Participant]));
         members.Add(new Membership(_tenantB.Id, _auditorB, [Roles.Auditor]));
+
+        _defaultCommittee1 = MeetingTestData.AddCommittee(app.Services, _tenantA, _org1, _secretary, _approver, _admin);
+        _defaultCommittee2 = MeetingTestData.AddCommittee(app.Services, _tenantA, _org2, _secretary, _approver, _admin);
 
         _client = app.CreateClient(new() { AllowAutoRedirect = false });
     }
@@ -100,22 +106,47 @@ public sealed class ReportsApiTests : IClassFixture<WebApplicationFactory<Progra
 
     private async Task<MeetingDto> Meeting(Guid organizer, DateTimeOffset start, string title, Guid? committee = null)
     {
+        committee ??= organizer == _org2 ? _defaultCommittee2 : _defaultCommittee1;
+        if (committee is { } committeeId)
+        {
+            var existing = await Get<CommitteeDto>($"/api/v1/committees/{committeeId}");
+            var assigned = existing.Members.SingleOrDefault(member => member.UserId == organizer);
+            if (assigned?.Role != CommitteeRole.Secretary)
+            {
+                var member = assigned is null
+                    ? await Send(HttpMethod.Post, $"/api/v1/committees/{committeeId}/members", _tenantA, _admin, new { userId = organizer, role = "Secretary" })
+                    : await Send(HttpMethod.Put, $"/api/v1/committees/{committeeId}/members/{organizer}", _tenantA, _admin, new { role = "Secretary" });
+                Assert.Equal(HttpStatusCode.OK, member.StatusCode);
+            }
+        }
         var response = await Send(HttpMethod.Post, "/api/v1/meetings", _tenantA, organizer,
             new { title, mode = "Online", start, end = start.AddHours(1), allowConflicts = true, committeeId = committee });
         Assert.Equal(HttpStatusCode.Created, response.StatusCode);
         return (await response.Content.ReadFromJsonAsync<MeetingDto>(Json))!;
     }
 
-    private async Task<CommitteeDto> Committee(string name, bool active = true)
+    private async Task<CommitteeDto> Committee(string name, bool active = true, bool includeAdmin = true)
     {
-        var createdResponse = await Send(HttpMethod.Post, "/api/v1/committees", _tenantA, _admin,
-            new { name, memberUserIds = new[] { _org1, _org2 }, secretaryUserIds = new[] { _org1, _org2 } });
-        Assert.Equal(HttpStatusCode.Created, createdResponse.StatusCode);
-        var created = (await createdResponse.Content.ReadFromJsonAsync<CommitteeDto>(Json))!;
+        var created = (await (await Send(HttpMethod.Post, "/api/v1/committees", _tenantA, _admin,
+            new
+            {
+                name,
+                memberUserIds = includeAdmin
+                    ? new[] { _org1, _org2, _secretary, _approver, _member1, _member2, _participant, _admin }
+                    : new[] { _org1, _org2, _secretary, _approver, _member1, _member2, _participant },
+                secretaryUserIds = new[] { _org1, _org2, _secretary, _approver },
+            })).Content.ReadFromJsonAsync<CommitteeDto>(Json))!;
         if (!active)
         {
-            await Send(HttpMethod.Put, $"/api/v1/committees/{created.Id}", _tenantA, _admin,
-                new { name, isActive = false, memberUserIds = new[] { _org1, _org2 }, secretaryUserIds = new[] { _org1, _org2 } });
+            var updated = await Send(HttpMethod.Put, $"/api/v1/committees/{created.Id}", _tenantA, _admin,
+                new
+                {
+                    name,
+                    isActive = false,
+                    memberUserIds = new[] { _org1, _org2, _secretary, _approver },
+                    secretaryUserIds = new[] { _org1, _org2, _secretary, _approver },
+                });
+            Assert.Equal(HttpStatusCode.OK, updated.StatusCode);
         }
 
         return created;
@@ -145,12 +176,27 @@ public sealed class ReportsApiTests : IClassFixture<WebApplicationFactory<Progra
         var s = await Build();
 
         var report = await Get<MeetingReport>($"/api/v1/reports/meetings?{May}");
+        var byOrg1 = await Get<MeetingReport>($"/api/v1/reports/meetings?{May}&organizerId={_org1}");
 
         Assert.Equal(4, report.TotalCount);
         Assert.Equal(3, report.ByStatus[MeetingStatus.Scheduled]);
         Assert.Equal(1, report.ByStatus[MeetingStatus.Cancelled]);
         Assert.Equal(new[] { s.M1.Id, s.M2.Id, s.M3.Id, s.M4.Id }, report.Rows.Select(r => r.Id));
         Assert.DoesNotContain(report.Rows, r => r.Id == s.Outside.Id);
+    }
+
+    [Fact]
+    public async Task Tenant_admin_meeting_reports_are_scoped_to_committees_the_admin_belongs_to()
+    {
+        var committee = await Committee("private committee", includeAdmin: false);
+        var meeting = await Meeting(_org1, May1, "Private committee session", committee.Id);
+        var report = await Get<MeetingReport>($"/api/v1/reports/meetings?{May}");
+        var attendance = await Get<List<AttendanceRow>>($"/api/v1/reports/attendance?{May}");
+        var resolutions = await Get<ResolutionsSummary>($"/api/v1/reports/resolutions?{May}");
+
+        Assert.DoesNotContain(report.Rows, row => row.Id == meeting.Id);
+        Assert.DoesNotContain(attendance, row => row.MeetingId == meeting.Id);
+        Assert.Equal(0, resolutions.Total);
     }
 
     [Fact]
@@ -310,10 +356,7 @@ public sealed class ReportsApiTests : IClassFixture<WebApplicationFactory<Progra
     public async Task A_meeting_can_be_linked_to_an_active_committee_only()
     {
         var active = await Committee("فعال");
-        var inactive = await Committee("غیرفعال");
-        var deactivate = await Send(HttpMethod.Put, $"/api/v1/committees/{inactive.Id}", _tenantA, _admin,
-            new { name = inactive.Name, isActive = false, memberUserIds = new[] { _org1, _org2 }, secretaryUserIds = new[] { _org1, _org2 } });
-        Assert.Equal(HttpStatusCode.OK, deactivate.StatusCode);
+        var inactive = await Committee("غیرفعال", active: false);
         var body = new { title = "x", mode = "Online", start = May1, end = May1.AddHours(1), allowConflicts = true };
 
         var ok = await Send(HttpMethod.Post, "/api/v1/meetings", _tenantA, _org1, new { body.title, body.mode, body.start, body.end, body.allowConflicts, committeeId = active.Id });
@@ -327,7 +370,7 @@ public sealed class ReportsApiTests : IClassFixture<WebApplicationFactory<Progra
     }
 
     [Fact]
-    public async Task Another_tenants_committee_cannot_be_used_and_update_can_change_or_clear_it()
+    public async Task Another_tenants_committee_cannot_be_used_and_update_can_change_but_not_clear_it()
     {
         var committee = await Committee("الف");
         var m = await Meeting(_org1, May1, "x", committee.Id);
@@ -338,7 +381,7 @@ public sealed class ReportsApiTests : IClassFixture<WebApplicationFactory<Progra
         var bad = await Send(HttpMethod.Put, $"/api/v1/meetings/{m.Id}", _tenantA, _org1,
             new { expectedVersion = m.Version + 5, title = "x", mode = "Online", committeeId = foreign });
 
-        Assert.Null((await cleared.Content.ReadFromJsonAsync<MeetingDto>(Json))!.CommitteeId);
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, cleared.StatusCode);
         Assert.Equal(HttpStatusCode.UnprocessableEntity, bad.StatusCode);
     }
 }

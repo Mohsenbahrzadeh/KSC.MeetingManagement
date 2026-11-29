@@ -21,6 +21,7 @@ public class MeetingFormModelTests
     private static MeetingFormModel Valid() => new()
     {
         Title = "هیئت مدیره",
+        CommitteeId = Guid.NewGuid(),
         Date = JalaliDate.Create(1404, 1, 1),
         StartTime = TimeSpan.FromHours(9),
         EndTime = TimeSpan.FromHours(10.5),
@@ -45,6 +46,7 @@ public class MeetingFormModelTests
 
         var model = MeetingFormModel.FromSlot(slot, Layout);
         model.Title = "x";
+        model.CommitteeId = Guid.NewGuid();
 
         Assert.Equal(JalaliDate.Create(1404, 6, 31), model.Date);
         Assert.Equal(TimeSpan.FromHours(22), model.StartTime);
@@ -58,6 +60,7 @@ public class MeetingFormModelTests
 
         var model = MeetingFormModel.FromSlot(slot, Layout);
         model.Title = "x";
+        model.CommitteeId = Guid.NewGuid();
 
         Assert.Empty(model.Validate());
         Assert.Equal(new TimeSpan(23, 59, 0), model.EndTime);
@@ -81,7 +84,16 @@ public class MeetingFormModelTests
     {
         var errors = new MeetingFormModel { Title = "  " }.Validate();
 
-        Assert.Equal(["Title", "Date", "StartTime", "EndTime"], errors.Keys);
+        Assert.Equal(["Title", "CommitteeId", "Date", "StartTime", "EndTime"], errors.Keys);
+    }
+
+    [Fact]
+    public void A_committee_is_required()
+    {
+        var model = Valid();
+        model.CommitteeId = null;
+
+        Assert.Equal("کمیتهٔ جلسه را انتخاب کنید.", model.Validate()[nameof(MeetingFormModel.CommitteeId)]);
     }
 
     [Fact]
@@ -103,6 +115,7 @@ public sealed class MeetingFormDialogTests : BunitContext, IAsyncLifetime
 {
     private static readonly TimeZoneInfo Tehran = TimeZoneInfo.CreateCustomTimeZone("t", TimeSpan.FromHours(3.5), "Tehran", "Tehran");
     private static readonly CalendarLayout Layout = new(Tehran);
+    private static readonly Guid CommitteeId = Guid.Parse("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa");
 
     private readonly List<(HttpMethod Method, string Path, string Body)> _requests = [];
     private Func<HttpRequestMessage, HttpResponseMessage> _respond = _ => new HttpResponseMessage(HttpStatusCode.InternalServerError);
@@ -113,6 +126,7 @@ public sealed class MeetingFormDialogTests : BunitContext, IAsyncLifetime
         Services.AddMudServices();
         Services.AddSingleton<IHttpClientFactory>(new Factory(this));
         Services.AddScoped<MeetingsApiClient>();
+        Services.AddScoped<CommitteesApiClient>();
     }
 
     public Task InitializeAsync() => Task.CompletedTask;
@@ -129,6 +143,11 @@ public sealed class MeetingFormDialogTests : BunitContext, IAsyncLifetime
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
             var body = request.Content is null ? string.Empty : await request.Content.ReadAsStringAsync(cancellationToken);
+            if (request.RequestUri!.AbsolutePath == "/api/v1/committees")
+            {
+                return Json(HttpStatusCode.OK, $$"""[{"id":"{{CommitteeId}}","name":"کمیته برنامه‌ریزی","isActive":true,"members":[]}]""");
+            }
+
             owner._requests.Add((request.Method, request.RequestUri!.AbsolutePath, body));
             return owner._respond(request);
         }
@@ -138,7 +157,7 @@ public sealed class MeetingFormDialogTests : BunitContext, IAsyncLifetime
         new(status) { Content = new StringContent(json, Encoding.UTF8, mediaType) };
 
     private static string MeetingJson(string title = "جلسه", long version = 1) =>
-        $$"""{"id":"{{Guid.NewGuid()}}","title":"{{title}}","status":"Scheduled","mode":"Online","organizerId":"{{Guid.NewGuid()}}","version":{{version}},"startUtc":"2025-03-21T05:30:00+00:00","endUtc":"2025-03-21T06:30:00+00:00","number":"2025-0001"}""";
+        $$"""{"id":"{{Guid.NewGuid()}}","title":"{{title}}","status":"Scheduled","mode":"Online","organizerId":"{{Guid.NewGuid()}}","committeeId":"{{CommitteeId}}","version":{{version}},"startUtc":"2025-03-21T05:30:00+00:00","endUtc":"2025-03-21T06:30:00+00:00","number":"2025-0001"}""";
 
     private async Task<IRenderedComponent<MudDialogProvider>> OpenAsync(CalendarSlot? slot, Guid? meetingId = null)
     {
@@ -167,8 +186,8 @@ public sealed class MeetingFormDialogTests : BunitContext, IAsyncLifetime
         provider.FindAll("input")[0].Input("هیئت مدیره");
         await ClickSave(provider);
 
-        provider.WaitForAssertion(() => Assert.Single(_requests));
-        var (method, path, body) = _requests[0];
+        provider.WaitForAssertion(() => Assert.Contains(_requests, r => r.Method == HttpMethod.Post));
+        var (method, path, body) = _requests.Single(r => r.Method == HttpMethod.Post);
         using var doc = JsonDocument.Parse(body);
         Assert.Equal(HttpMethod.Post, method);
         Assert.Equal("/api/v1/meetings", path);
@@ -177,6 +196,7 @@ public sealed class MeetingFormDialogTests : BunitContext, IAsyncLifetime
         Assert.Equal(new DateTimeOffset(2025, 3, 21, 6, 30, 0, TimeSpan.Zero), doc.RootElement.GetProperty("end").GetDateTimeOffset());
         Assert.NotEqual(Guid.Empty, doc.RootElement.GetProperty("id").GetGuid());
         Assert.False(doc.RootElement.GetProperty("allowConflicts").GetBoolean());
+        Assert.Equal(CommitteeId, doc.RootElement.GetProperty("committeeId").GetGuid());
     }
 
     [Fact]

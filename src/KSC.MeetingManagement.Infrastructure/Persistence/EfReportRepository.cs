@@ -7,13 +7,13 @@ namespace KSC.MeetingManagement.Infrastructure.Persistence;
 /// <summary>Read-only aggregates over the current tenant (the context's query filters apply).</summary>
 public sealed class EfReportRepository(KscDbContext db) : IReportRepository
 {
-    public async Task<MeetingReport> MeetingsAsync(MeetingReportQuery query, CancellationToken cancellationToken)
+    public async Task<MeetingReport> MeetingsAsync(MeetingReportQuery query, Guid userId, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(query);
 
         var from = query.From;
         var to = query.To;
-        IQueryable<Meeting> q = db.Meetings.AsNoTracking().Where(m => m.StartUtc != null && m.StartUtc >= from && m.StartUtc < to);
+        IQueryable<Meeting> q = VisibleMeetings(userId).Where(m => m.StartUtc != null && m.StartUtc >= from && m.StartUtc < to);
 
         if (query.Status is { } status)
         {
@@ -38,9 +38,9 @@ public sealed class EfReportRepository(KscDbContext db) : IReportRepository
         return new MeetingReport(counts.Sum(c => c.Count), counts.ToDictionary(c => c.Status, c => c.Count), rows);
     }
 
-    public async Task<IReadOnlyList<AttendanceRow>> AttendanceAsync(DateTimeOffset fromUtc, DateTimeOffset toUtc, int skip, int take, CancellationToken cancellationToken)
+    public async Task<IReadOnlyList<AttendanceRow>> AttendanceAsync(DateTimeOffset fromUtc, DateTimeOffset toUtc, int skip, int take, Guid userId, CancellationToken cancellationToken)
     {
-        var meetings = await db.Meetings.AsNoTracking()
+        var meetings = await VisibleMeetings(userId)
             .Where(m => m.StartUtc != null && m.StartUtc >= fromUtc && m.StartUtc < toUtc)
             .OrderBy(m => m.StartUtc).ThenBy(m => m.Id).Skip(skip).Take(take)
             .Select(m => new { m.Id, m.Number, m.Title, m.StartUtc, m.EndUtc, m.EndedAtUtc })
@@ -77,9 +77,10 @@ public sealed class EfReportRepository(KscDbContext db) : IReportRepository
         }).ToList();
     }
 
-    public async Task<ActionsSummary> ActionsAsync(DateOnly today, DateOnly? dueFrom, DateOnly? dueTo, CancellationToken cancellationToken)
+    public async Task<ActionsSummary> ActionsAsync(DateOnly today, DateOnly? dueFrom, DateOnly? dueTo, Guid userId, CancellationToken cancellationToken)
     {
-        IQueryable<ActionItem> q = db.ActionItems.AsNoTracking();
+        var visibleMeetingIds = VisibleMeetings(userId).Select(meeting => meeting.Id);
+        IQueryable<ActionItem> q = db.ActionItems.AsNoTracking().Where(item => visibleMeetingIds.Contains(item.MeetingId));
         if (dueFrom is { } from)
         {
             q = q.Where(a => a.DueDate >= from);
@@ -114,9 +115,9 @@ public sealed class EfReportRepository(KscDbContext db) : IReportRepository
             byOwner);
     }
 
-    public async Task<ResolutionsSummary> ResolutionsAsync(DateTimeOffset fromUtc, DateTimeOffset toUtc, CancellationToken cancellationToken)
+    public async Task<ResolutionsSummary> ResolutionsAsync(DateTimeOffset fromUtc, DateTimeOffset toUtc, Guid userId, CancellationToken cancellationToken)
     {
-        var meetingIds = db.Meetings.AsNoTracking().Where(m => m.StartUtc != null && m.StartUtc >= fromUtc && m.StartUtc < toUtc).Select(m => m.Id);
+        var meetingIds = VisibleMeetings(userId).Where(m => m.StartUtc != null && m.StartUtc >= fromUtc && m.StartUtc < toUtc).Select(m => m.Id);
         var counts = await db.Resolutions.AsNoTracking()
             .Where(r => meetingIds.Contains(r.MeetingId))
             .GroupBy(r => r.Status)
@@ -125,5 +126,21 @@ public sealed class EfReportRepository(KscDbContext db) : IReportRepository
 
         int Of(ResolutionStatus s) => counts.FirstOrDefault(c => c.Status == s)?.Count ?? 0;
         return new ResolutionsSummary(counts.Sum(c => c.Count), Of(ResolutionStatus.Draft), Of(ResolutionStatus.Adopted), Of(ResolutionStatus.Rejected), Of(ResolutionStatus.Revoked));
+    }
+
+    private IQueryable<Meeting> VisibleMeetings(Guid userId)
+    {
+        var participantMeetingIds = db.Participants.AsNoTracking()
+            .Where(participant => participant.UserId == userId
+                && (participant.Status == InvitationStatus.Invited || participant.Status == InvitationStatus.Accepted))
+            .Select(participant => participant.MeetingId);
+        var memberCommitteeIds = from member in db.Set<CommitteeMember>().AsNoTracking()
+                                 join committee in db.Committees.AsNoTracking() on member.CommitteeId equals committee.Id
+                                 where member.UserId == userId && committee.IsActive
+                                 select member.CommitteeId;
+
+        return db.Meetings.AsNoTracking().Where(meeting => meeting.OrganizerId == userId
+            || participantMeetingIds.Contains(meeting.Id)
+            || (meeting.CommitteeId != null && memberCommitteeIds.Contains(meeting.CommitteeId.Value)));
     }
 }

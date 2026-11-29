@@ -93,7 +93,7 @@ public sealed class PermissionHandler(
                 return;
             }
 
-            // Keep the meeting details' 404 and action-owner checks in their application services.
+            // Meeting details expose their own visibility-safe projection.
             if (IsMeetingDetailsRequest(route))
             {
                 context.Succeed(requirement);
@@ -108,8 +108,8 @@ public sealed class PermissionHandler(
                 return;
             }
 
-            var isVisible = membership.HasRole(Roles.TenantOwner)
-                || membership.HasRole(Roles.TenantAdministrator)
+            var isVisible = (meeting.CommitteeId is null
+                    && (membership.HasRole(Roles.TenantOwner) || membership.HasRole(Roles.TenantAdministrator)))
                 || meeting.OrganizerId == userId
                 || await IsInvitedAsync(viewMeetingId, userId, CancellationToken.None)
                 || await IsCommitteeMemberAsync(meeting, userId, chairOrSecretaryOnly: false, CancellationToken.None);
@@ -128,7 +128,39 @@ public sealed class PermissionHandler(
                 return;
             }
 
-            var isVisible = (membership.HasRole(Roles.TenantOwner) || membership.HasRole(Roles.TenantAdministrator))
+            if (requirement.Permission == Permissions.MeetingsEdit
+                && route?.Path.Value?.EndsWith("/room/join", StringComparison.OrdinalIgnoreCase) == true)
+            {
+                var mayJoinRoom = meeting.OrganizerId == userId
+                    || await IsInvitedAsync(meetingId, userId, CancellationToken.None)
+                    || await IsActiveCommitteeOfficerAsync(meeting, userId, CancellationToken.None);
+                if (mayJoinRoom) context.Succeed(requirement);
+                return;
+            }
+
+            if (requirement.Permission == Permissions.MeetingsEdit
+                && route?.Path.Value is { } roomPath
+                && IsRoomOrganizerOnlyAction(roomPath))
+            {
+                if (meeting.OrganizerId == userId) context.Succeed(requirement);
+                return;
+            }
+
+            if (requirement.Permission == Permissions.MeetingsEdit
+                && route?.Path.Value is { } roomManagerPath
+                && (roomManagerPath.EndsWith("/room/managers", StringComparison.OrdinalIgnoreCase)
+                    || roomManagerPath.EndsWith("/screen-share-permission", StringComparison.OrdinalIgnoreCase)
+                    || roomManagerPath.EndsWith("/microphone-permission", StringComparison.OrdinalIgnoreCase)
+                    || roomManagerPath.EndsWith("/whiteboard-permission", StringComparison.OrdinalIgnoreCase)))
+            {
+                var mayManageRoom = meeting.OrganizerId == userId
+                    || await IsActiveCommitteeOfficerAsync(meeting, userId, CancellationToken.None);
+                if (mayManageRoom) context.Succeed(requirement);
+                return;
+            }
+
+            var isVisible = (meeting.CommitteeId is null
+                    && (membership.HasRole(Roles.TenantOwner) || membership.HasRole(Roles.TenantAdministrator)))
                 || meeting.OrganizerId == userId
                 || await IsInvitedAsync(meetingId, userId, CancellationToken.None)
                 || await IsCommitteeMemberAsync(meeting, userId, chairOrSecretaryOnly: false, CancellationToken.None);
@@ -202,8 +234,11 @@ public sealed class PermissionHandler(
 
     private async Task<bool> CanManageAsync(Meeting meeting, Guid userId, Membership membership, CancellationToken cancellationToken)
     {
-        if (membership.HasRole(Roles.TenantOwner)
-            || membership.HasRole(Roles.TenantAdministrator)) return true;
+        if (membership.HasRole(Roles.TenantOwner) || membership.HasRole(Roles.TenantAdministrator))
+        {
+            return meeting.CommitteeId is null
+                || await IsCommitteeMemberAsync(meeting, userId, chairOrSecretaryOnly: false, cancellationToken);
+        }
 
         // A tenant meeting organizer may manage their own non-committee meeting, but committee meetings
         // are managed only by that committee's chair/secretary (or a tenant administrator).
@@ -219,6 +254,15 @@ public sealed class PermissionHandler(
         var committee = await committees.GetAsync(committeeId, cancellationToken);
         return committee is { IsActive: true } && committee.Members.Any(member => member.UserId == userId
             && (!chairOrSecretaryOnly || member.Role is CommitteeRole.Chair or CommitteeRole.Secretary));
+    }
+
+    private async Task<bool> IsActiveCommitteeOfficerAsync(Meeting meeting, Guid userId, CancellationToken cancellationToken)
+    {
+        if (await memberships.FindAsync(tenant.RequiredTenantId, userId, cancellationToken) is not { IsActive: true }
+            || meeting.CommitteeId is not { } committeeId) return false;
+        var committee = await committees.GetAsync(committeeId, cancellationToken);
+        return committee is { IsActive: true } && committee.Members.Any(member => member.UserId == userId
+            && member.Role is CommitteeRole.Chair or CommitteeRole.Secretary);
     }
 
     private async Task<bool> CanManageAnyCommitteeAsync(Guid userId, CancellationToken cancellationToken)
@@ -272,4 +316,13 @@ public sealed class PermissionHandler(
 
     private static bool IsActionRequest(HttpRequest? request) =>
         request?.Path.Value?.Contains("/actions", StringComparison.OrdinalIgnoreCase) == true;
+
+    private static bool IsRoomOrganizerOnlyAction(string path) =>
+        path.EndsWith("/room/lobby", StringComparison.OrdinalIgnoreCase)
+        || path.Contains("/room/lobby/", StringComparison.OrdinalIgnoreCase)
+        || path.EndsWith("/room/mute-all", StringComparison.OrdinalIgnoreCase)
+        || path.Contains("/room/recording/", StringComparison.OrdinalIgnoreCase)
+        || path.Contains("/room/participants/", StringComparison.OrdinalIgnoreCase)
+            && path.EndsWith("/remove", StringComparison.OrdinalIgnoreCase);
+
 }

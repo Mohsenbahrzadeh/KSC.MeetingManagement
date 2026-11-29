@@ -14,12 +14,21 @@ public enum MediaRole
 
     /// <summary>Can only watch and listen.</summary>
     Observer = 4,
+
+    /// <summary>May manage participant permissions and publish room media, but is not a LiveKit room administrator.</summary>
+    RoomManager = 5,
 }
 
 /// <summary>Request to sign a token. Identity and room are decided by the caller after it has authorised the person.</summary>
-public sealed record MediaTokenRequest(string Room, string Identity, string DisplayName, MediaRole Role, TimeSpan Lifetime);
+public sealed record MediaTokenRequest(string Room, string Identity, string DisplayName, MediaRole Role, TimeSpan Lifetime,
+    IReadOnlyList<string>? RoomManagerIdentities = null, IReadOnlyList<string>? MicrophonePermissionIdentities = null,
+    IReadOnlyList<string>? ScreenSharePermissionIdentities = null);
 
-public sealed record MediaToken(string Token, string ServerUrl, string Room, string Identity, MediaRole Role, DateTimeOffset ExpiresAtUtc, string PresenterIdentity);
+public sealed record MediaToken(string Token, string ServerUrl, string Room, string Identity, MediaRole Role, DateTimeOffset ExpiresAtUtc,
+    string PresenterIdentity, bool CanManageRoom = false, IReadOnlyList<string>? RoomManagerIdentities = null,
+    IReadOnlyList<string>? WhiteboardEditorIdentities = null, bool MicrophonePermissionGranted = false,
+    bool ScreenSharePermissionGranted = false, bool FileSharePermissionGranted = false,
+    IReadOnlyList<string>? FileShareIdentities = null);
 
 /// <summary>Port that signs short-lived room tokens. The signing secret never leaves the implementation.</summary>
 public interface IMediaTokenService

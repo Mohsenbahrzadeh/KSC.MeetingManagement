@@ -33,6 +33,8 @@ public sealed class ChatApiTests : IClassFixture<WebApplicationFactory<Program>>
     private readonly Guid _outsider = Guid.NewGuid();
     private readonly Guid _auditor = Guid.NewGuid();
     private readonly Guid _hostB = Guid.NewGuid();
+    private Guid _committeeId;
+    private Guid _committeeIdB;
     private readonly HttpClient _client;
 
     public ChatApiTests(WebApplicationFactory<Program> factory)
@@ -75,6 +77,8 @@ public sealed class ChatApiTests : IClassFixture<WebApplicationFactory<Program>>
         members.Add(new Membership(_tenant.Id, _outsider, [Roles.Participant]));
         members.Add(new Membership(_tenant.Id, _auditor, [Roles.Auditor]));
         members.Add(new Membership(_tenantB.Id, _hostB, [Roles.MeetingOrganizer]));
+        _committeeId = MeetingTestData.AddCommittee(app.Services, _tenant, _host);
+        _committeeIdB = MeetingTestData.AddCommittee(app.Services, _tenantB, _hostB);
         return app.CreateClient(new() { AllowAutoRedirect = false });
     }
 
@@ -99,7 +103,7 @@ public sealed class ChatApiTests : IClassFixture<WebApplicationFactory<Program>>
 
     private async Task<MeetingDto> Meeting(string mode = "Online")
     {
-        var response = await Send(HttpMethod.Post, "/api/v1/meetings", _host, new { title = "x", mode, start = _start, end = _start.AddHours(1), allowConflicts = true });
+        var response = await Send(HttpMethod.Post, "/api/v1/meetings", _host, new { title = "x", mode, start = _start, end = _start.AddHours(1), allowConflicts = true, committeeId = _committeeId });
         var meeting = (await response.Content.ReadFromJsonAsync<MeetingDto>(Json))!;
         foreach (var member in new[] { _alice, _bob })
         {
@@ -264,7 +268,7 @@ public sealed class ChatApiTests : IClassFixture<WebApplicationFactory<Program>>
     public async Task Sending_is_rate_limited_per_user()
     {
         var client = Create(new() { ["RateLimit:SensitivePerMinute"] = "3" });
-        var meetingResponse = await Send(HttpMethod.Post, "/api/v1/meetings", _tenant, _host, new { title = "x", mode = "Online", start = _start, end = _start.AddHours(1) }, client);
+        var meetingResponse = await Send(HttpMethod.Post, "/api/v1/meetings", _tenant, _host, new { title = "x", mode = "Online", start = _start, end = _start.AddHours(1), committeeId = _committeeId }, client);
         var meeting = (await meetingResponse.Content.ReadFromJsonAsync<MeetingDto>(Json))!;
         await Send(HttpMethod.Post, $"/api/v1/meetings/{meeting.Id}/participants/internal", _tenant, _host, new { userId = _alice }, client);
         await Send(HttpMethod.Post, $"/api/v1/meetings/{meeting.Id}/participants/internal", _tenant, _host, new { userId = _bob }, client);
