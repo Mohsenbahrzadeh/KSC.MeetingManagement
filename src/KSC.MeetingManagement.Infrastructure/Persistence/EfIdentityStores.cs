@@ -46,6 +46,9 @@ public sealed class EfMembershipStore(KscDbContext db) : IMembershipStore
     public async Task<Membership?> FindAsync(Guid tenantId, Guid userId, CancellationToken cancellationToken) =>
         (await db.Memberships.AsNoTracking().FirstOrDefaultAsync(m => m.TenantId == tenantId && m.UserId == userId, cancellationToken))?.ToDomain();
 
+    public async Task<IReadOnlyList<Membership>> ListForTenantAsync(Guid tenantId, CancellationToken cancellationToken) =>
+        (await db.Memberships.AsNoTracking().Where(m => m.TenantId == tenantId).ToListAsync(cancellationToken)).Select(m => m.ToDomain()).ToList();
+
     public async Task<IReadOnlyList<Membership>> ListForUserAsync(Guid userId, CancellationToken cancellationToken) =>
         (await db.Memberships.AsNoTracking().Where(m => m.UserId == userId).ToListAsync(cancellationToken)).Select(m => m.ToDomain()).ToList();
 }
@@ -61,6 +64,13 @@ public sealed class CompositeMembershipStore(InMemoryMembershipStore memory, EfM
 {
     public async Task<Membership?> FindAsync(Guid tenantId, Guid userId, CancellationToken cancellationToken) =>
         await memory.FindAsync(tenantId, userId, cancellationToken) ?? await database.FindAsync(tenantId, userId, cancellationToken);
+
+    public async Task<IReadOnlyList<Membership>> ListForTenantAsync(Guid tenantId, CancellationToken cancellationToken)
+    {
+        var fromMemory = await memory.ListForTenantAsync(tenantId, cancellationToken);
+        var fromDb = await database.ListForTenantAsync(tenantId, cancellationToken);
+        return [.. fromMemory, .. fromDb.Where(d => !fromMemory.Any(m => m.UserId == d.UserId))];
+    }
 
     public async Task<IReadOnlyList<Membership>> ListForUserAsync(Guid userId, CancellationToken cancellationToken)
     {

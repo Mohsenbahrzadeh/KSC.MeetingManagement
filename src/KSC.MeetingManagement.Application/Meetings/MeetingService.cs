@@ -312,14 +312,15 @@ public sealed class MeetingService(
         await repository.GetAsync(id, cancellationToken) is { } meeting
         && meeting.OrganizerId == user.RequiredUserId;
 
-    /// <summary>Room-management delegation for the organizer or an active, assigned committee secretary/chair.</summary>
+    /// <summary>Room management belongs to the organizer, an active committee officer, or a tenant secretary for a non-committee meeting.</summary>
     public async Task<bool> CanManageRoomAsync(Guid id, CancellationToken cancellationToken)
     {
         if (await repository.GetAsync(id, cancellationToken) is not { } meeting) return false;
-        if (await memberships.FindAsync(tenant.RequiredTenantId, user.RequiredUserId, cancellationToken) is not { IsActive: true }) return false;
+        if (await memberships.FindAsync(tenant.RequiredTenantId, user.RequiredUserId, cancellationToken) is not { IsActive: true } membership) return false;
         if (meeting.OrganizerId == user.RequiredUserId) return true;
-        if (meeting.CommitteeId is not { } committeeId) return false;
-        return await committees.GetAsync(committeeId, cancellationToken) is { IsActive: true } committee
+        if (meeting.CommitteeId is not { } committeeId) return membership.HasRole(Roles.Secretary);
+        var committee = await committees.GetAsync(committeeId, cancellationToken);
+        return committee is { IsActive: true }
             && committee.Members.Any(member => member.UserId == user.RequiredUserId
                 && member.Role is CommitteeRole.Chair or CommitteeRole.Secretary);
     }
@@ -338,7 +339,13 @@ public sealed class MeetingService(
                     identities.Add($"u-{member.UserId:N}");
             }
         }
-
+        if (meeting.CommitteeId is null)
+        {
+            foreach (var secretary in await memberships.ListForTenantAsync(tenant.RequiredTenantId, cancellationToken))
+            {
+                if (secretary.IsActive && secretary.HasRole(Roles.Secretary)) identities.Add($"u-{secretary.UserId:N}");
+            }
+        }
         return identities.Order(StringComparer.Ordinal).ToArray();
     }
 

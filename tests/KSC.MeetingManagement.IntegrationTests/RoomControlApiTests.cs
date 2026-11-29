@@ -4,6 +4,7 @@ using System.Text.Json;
 using KSC.MeetingManagement.Application.Media;
 using KSC.MeetingManagement.Application.Meetings;
 using KSC.MeetingManagement.Application.Participants;
+using KSC.MeetingManagement.Application.Tenants;
 using KSC.MeetingManagement.Domain.Identity;
 using KSC.MeetingManagement.Domain.Meetings;
 using KSC.MeetingManagement.Domain.Tenants;
@@ -38,6 +39,7 @@ public sealed class RoomControlApiTests : IClassFixture<WebApplicationFactory<Pr
     private readonly Guid _hostB = Guid.NewGuid();
     private readonly Guid _committeeId;
     private readonly InMemoryMembershipStore _members;
+    private readonly IServiceProvider _services;
     private readonly HttpClient _client;
 
     public RoomControlApiTests(WebApplicationFactory<Program> factory)
@@ -59,6 +61,7 @@ public sealed class RoomControlApiTests : IClassFixture<WebApplicationFactory<Pr
             });
         });
 
+        _services = app.Services;
         app.Services.GetRequiredService<InMemoryTenantStore>().Add(_tenant);
         app.Services.GetRequiredService<InMemoryTenantStore>().Add(_tenantB);
         _members = app.Services.GetRequiredService<InMemoryMembershipStore>();
@@ -149,9 +152,20 @@ public sealed class RoomControlApiTests : IClassFixture<WebApplicationFactory<Pr
 
     private Task<HttpResponseMessage> Send(HttpMethod method, string url, Guid? user, object? body = null) => Send(method, url, _tenant, user, body);
 
-    private async Task<MeetingDto> Meeting(string mode = "Online")
+    private async Task<MeetingDto> Meeting(string mode = "Online", Guid? committeeId = null, Guid? organizer = null, bool withoutCommittee = false)
     {
-        var response = await Send(HttpMethod.Post, "/api/v1/meetings", _host, new { title = "x", mode, start = _start, end = _start.AddHours(1), allowConflicts = true, committeeId = _committeeId });
+        if (withoutCommittee)
+        {
+            using var scope = _services.CreateScope();
+            scope.ServiceProvider.GetRequiredService<ITenantContextSetter>().SetTenant(_tenant);
+            var meeting = new Meeting(Guid.NewGuid(), _tenant.Id, "x", MeetingMode.Online, organizer ?? _host);
+            meeting.Schedule(_start, _start.AddHours(1));
+            await scope.ServiceProvider.GetRequiredService<IMeetingRepository>()
+                .AddNumberedAsync(meeting, _clock.Now.Year, CancellationToken.None);
+            return MeetingDto.From(meeting);
+        }
+
+        var response = await Send(HttpMethod.Post, "/api/v1/meetings", organizer ?? _host, new { title = "x", mode, start = _start, end = _start.AddHours(1), allowConflicts = true, committeeId = committeeId ?? _committeeId });
         return (await response.Content.ReadFromJsonAsync<MeetingDto>(Json))!;
     }
 
@@ -386,6 +400,35 @@ public sealed class RoomControlApiTests : IClassFixture<WebApplicationFactory<Pr
         var joined = await join.Content.ReadFromJsonAsync<JsonElement>(Json);
         var video = JsonDocument.Parse(DecodeToken(joined.GetProperty("token").GetString()!)).RootElement.GetProperty("video");
         Assert.Contains(video.GetProperty("canPublishSources").EnumerateArray(), source => source.GetString() == "microphone");
+    }
+
+    [Fact]
+    public async Task Tenant_secretary_can_manage_permissions_for_a_non_committee_meeting_without_a_request()
+    {
+        var meeting = await Meeting(withoutCommittee: true);
+        await Send(HttpMethod.Post, $"/api/v1/meetings/{meeting.Id}/participants/internal", _host, new { userId = _member });
+        await Send(HttpMethod.Post, $"/api/v1/meetings/{meeting.Id}/participants/internal", _host, new { userId = _secretary });
+        _clock.Now = _start;
+        var waiting = await Send(HttpMethod.Post, Url(meeting.Id, "join"), _member, new { });
+        Assert.Equal(HttpStatusCode.Accepted, waiting.StatusCode);
+
+        var identity = $"u-{_member:N}";
+        Assert.Equal(HttpStatusCode.NoContent, (await Send(HttpMethod.Put, Url(meeting.Id, $"participants/{identity}/microphone-permission"), _secretary, new { allowed = true })).StatusCode);
+        Assert.Equal(HttpStatusCode.NoContent, (await Send(HttpMethod.Put, Url(meeting.Id, $"participants/{identity}/screen-share-permission"), _secretary, new { allowed = true })).StatusCode);
+        Assert.Equal(HttpStatusCode.NoContent, (await Send(HttpMethod.Put, Url(meeting.Id, $"participants/{identity}/whiteboard-permission"), _secretary, new { allowed = true })).StatusCode);
+        Assert.Equal(HttpStatusCode.NoContent, (await Send(HttpMethod.Put, Url(meeting.Id, $"participants/{identity}/file-share-permission"), _secretary, new { allowed = true })).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await Send(HttpMethod.Get, Url(meeting.Id, "managers"), _secretary)).StatusCode);
+
+        await Send(HttpMethod.Post, Url(meeting.Id, $"lobby/{identity}/admit"), _host);
+        var join = await Send(HttpMethod.Post, Url(meeting.Id, "join"), _member, new { });
+        Assert.Equal(HttpStatusCode.OK, join.StatusCode);
+        var joined = await join.Content.ReadFromJsonAsync<JsonElement>(Json);
+        var video = JsonDocument.Parse(DecodeToken(joined.GetProperty("token").GetString()!)).RootElement.GetProperty("video");
+        var sources = video.GetProperty("canPublishSources").EnumerateArray().Select(source => source.GetString()).ToArray();
+        Assert.Contains("microphone", sources);
+        Assert.Contains("screen_share", sources);
+        Assert.Contains(identity, joined.GetProperty("whiteboardEditorIdentities").EnumerateArray().Select(value => value.GetString()));
+        Assert.Contains(identity, joined.GetProperty("fileShareIdentities").EnumerateArray().Select(value => value.GetString()));
     }
 
     [Fact]

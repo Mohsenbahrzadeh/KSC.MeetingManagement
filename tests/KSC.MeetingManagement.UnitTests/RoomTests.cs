@@ -87,7 +87,8 @@ public sealed class RoomTests : BunitContext, IAsyncLifetime
             if (request.RequestUri?.AbsolutePath.EndsWith("/media-permissions", StringComparison.Ordinal) == true
                 || request.RequestUri?.AbsolutePath.EndsWith("/microphone-permission", StringComparison.Ordinal) == true
                 || request.RequestUri?.AbsolutePath.EndsWith("/screen-share-permission", StringComparison.Ordinal) == true
-                || request.RequestUri?.AbsolutePath.EndsWith("/whiteboard-permission", StringComparison.Ordinal) == true)
+                || request.RequestUri?.AbsolutePath.EndsWith("/whiteboard-permission", StringComparison.Ordinal) == true
+                || request.RequestUri?.AbsolutePath.EndsWith("/file-share-permission", StringComparison.Ordinal) == true)
             {
                 return Task.FromResult(new HttpResponseMessage(HttpStatusCode.NoContent));
             }
@@ -576,6 +577,44 @@ public sealed class RoomTests : BunitContext, IAsyncLifetime
 
         cut.WaitForAssertion(() => Assert.Contains(JSInterop.Invocations, invocation => invocation.Identifier == "decidePermission"
             && Equals(invocation.Arguments[0], "u-member") && Equals(invocation.Arguments[1], "speak") && Equals(invocation.Arguments[2], true)));
+    }
+
+    [Fact]
+    public void A_room_manager_can_grant_permissions_to_a_participant_without_a_pending_request()
+    {
+        _joinCanManageRoom = true;
+        var module = SetupModule();
+        var cut = Render<Room>(p => p.Add(c => c.MeetingId, MeetingId));
+        cut.WaitForAssertion(() => Assert.NotEmpty(cut.FindAll("video.ksc-preview")));
+        cut.FindAll("button").First(button => button.TextContent.Contains("ورود به جلسه", StringComparison.Ordinal)).Click();
+        cut.WaitForAssertion(() => Assert.NotEmpty(cut.FindAll("[role=toolbar]")));
+        OpenRoomControls(cut);
+        cut.InvokeAsync(() => cut.Instance.OnParticipants(
+        [
+            new Room.RoomParticipant("u-member", "شرکت‌کننده", false, false),
+            new Room.RoomParticipant("u-host", "دبیر جلسه", true, true),
+        ]));
+        cut.Find(".ksc-room-roster-toggle").Click();
+
+        cut.WaitForAssertion(() => Assert.Contains("مجوزها", cut.Markup, StringComparison.Ordinal));
+        Assert.Contains("برای اعطای مجوز بدون درخواست", cut.Markup, StringComparison.Ordinal);
+        var grantAll = cut.Find("button[aria-label='اعطای همهٔ دسترسی‌ها به شرکت‌کننده']");
+        Assert.NotNull(grantAll);
+        grantAll.Click();
+
+        cut.WaitForAssertion(() =>
+        {
+            Assert.Equal(4, module.Invocations.Count(invocation => invocation.Identifier == "decidePermission"
+                && Equals(invocation.Arguments[0], "u-member") && Equals(invocation.Arguments[2], true)));
+            Assert.Contains(module.Invocations, invocation => invocation.Identifier == "decidePermission"
+                && Equals(invocation.Arguments[0], "u-member") && Equals(invocation.Arguments[1], "speak") && Equals(invocation.Arguments[2], true));
+            Assert.Contains(module.Invocations, invocation => invocation.Identifier == "decidePermission"
+                && Equals(invocation.Arguments[0], "u-member") && Equals(invocation.Arguments[1], "screen-share") && Equals(invocation.Arguments[2], true));
+            Assert.Contains(module.Invocations, invocation => invocation.Identifier == "decidePermission"
+                && Equals(invocation.Arguments[0], "u-member") && Equals(invocation.Arguments[1], "whiteboard") && Equals(invocation.Arguments[2], true));
+            Assert.Contains(module.Invocations, invocation => invocation.Identifier == "decidePermission"
+                && Equals(invocation.Arguments[0], "u-member") && Equals(invocation.Arguments[1], "file-share") && Equals(invocation.Arguments[2], true));
+        });
     }
 
     [Fact]

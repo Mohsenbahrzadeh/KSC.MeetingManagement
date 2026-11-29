@@ -349,6 +349,10 @@
         <section class="ksc-room-roster ksc-room-window @(_showParticipants ? string.Empty : "ksc-window-hidden")" data-room-window="participants" data-room-window-title="شرکت‌کنندگان" id="ksc-room-participant-list" role="region" aria-label="شرکت‌کنندگان جلسه" aria-hidden="@(!_showParticipants)">
                 <div class="ksc-room-roster-heading" data-room-drag-handle>
                     <strong>افراد حاضر در جلسه</strong>
+                    @if (CanManageRoom)
+                    {
+                        <span class="ksc-room-roster-manager-hint">برای اعطای مجوز بدون درخواست، «مجوزها» را کنار نام فرد باز کنید.</span>
+                    }
                     @if (_permissionRequests.Count > 0)
                     {
                         <span class="ksc-room-roster-request-count" role="status">@PendingPermissionRequestCount درخواست در انتظار</span>
@@ -407,7 +411,7 @@
                                 @if (CanManageRoom && !participant.IsLocal)
                                 {
                                     <details class="ksc-room-roster-access">
-                                        <summary>دسترسی</summary>
+                                        <summary>مجوزها</summary>
                                         <div role="group" aria-label="اعطای دسترسی به @participant.Name">
                                             <MudIconButton Icon="@Icons.Material.Filled.Mic" Size="Size.Small" Color="Color.Primary"
                                                             title="@($"اجازهٔ صحبت به {participant.Name}")" aria-label="@($"اجازهٔ صحبت به {participant.Name}")"
