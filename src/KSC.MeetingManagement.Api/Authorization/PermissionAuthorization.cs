@@ -133,8 +133,16 @@ public sealed class PermissionHandler(
             {
                 var mayJoinRoom = meeting.OrganizerId == userId
                     || await IsInvitedAsync(meetingId, userId, CancellationToken.None)
-                    || await IsActiveCommitteeOfficerAsync(meeting, userId, CancellationToken.None);
+                    || await IsActiveRoomManagerAsync(meeting, userId, CancellationToken.None);
                 if (mayJoinRoom) context.Succeed(requirement);
+                return;
+            }
+
+            if (requirement.Permission == Permissions.MeetingsEdit
+                && route?.Path.Value?.EndsWith("/room/managers", StringComparison.OrdinalIgnoreCase) == true)
+            {
+                if (meeting.OrganizerId == userId || await IsActiveRoomManagerAsync(meeting, userId, CancellationToken.None))
+                    context.Succeed(requirement);
                 return;
             }
 
@@ -151,10 +159,11 @@ public sealed class PermissionHandler(
                 && (roomManagerPath.EndsWith("/room/managers", StringComparison.OrdinalIgnoreCase)
                     || roomManagerPath.EndsWith("/screen-share-permission", StringComparison.OrdinalIgnoreCase)
                     || roomManagerPath.EndsWith("/microphone-permission", StringComparison.OrdinalIgnoreCase)
-                    || roomManagerPath.EndsWith("/whiteboard-permission", StringComparison.OrdinalIgnoreCase)))
+                    || roomManagerPath.EndsWith("/whiteboard-permission", StringComparison.OrdinalIgnoreCase)
+                    || roomManagerPath.EndsWith("/file-share-permission", StringComparison.OrdinalIgnoreCase)))
             {
                 var mayManageRoom = meeting.OrganizerId == userId
-                    || await IsActiveCommitteeOfficerAsync(meeting, userId, CancellationToken.None);
+                    || await IsActiveRoomManagerAsync(meeting, userId, CancellationToken.None);
                 if (mayManageRoom) context.Succeed(requirement);
                 return;
             }
@@ -170,7 +179,8 @@ public sealed class PermissionHandler(
             {
                 var legacyNonCommitteeManager = meeting.CommitteeId is null
                     && RolePermissions.Grants(membership, requirement.Permission)
-                    && membership.HasRole(Roles.Secretary);
+                    && (membership.HasRole(Roles.Secretary) || requirement.Permission == Permissions.MeetingsEdit
+                        && meeting.OrganizerId == userId && membership.HasRole(Roles.MeetingOrganizer));
                 if (isManager || legacyNonCommitteeManager)
                     context.Succeed(requirement);
                 return;
@@ -256,10 +266,10 @@ public sealed class PermissionHandler(
             && (!chairOrSecretaryOnly || member.Role is CommitteeRole.Chair or CommitteeRole.Secretary));
     }
 
-    private async Task<bool> IsActiveCommitteeOfficerAsync(Meeting meeting, Guid userId, CancellationToken cancellationToken)
+    private async Task<bool> IsActiveRoomManagerAsync(Meeting meeting, Guid userId, CancellationToken cancellationToken)
     {
-        if (await memberships.FindAsync(tenant.RequiredTenantId, userId, cancellationToken) is not { IsActive: true }
-            || meeting.CommitteeId is not { } committeeId) return false;
+        if (await memberships.FindAsync(tenant.RequiredTenantId, userId, cancellationToken) is not { IsActive: true } membership) return false;
+        if (meeting.CommitteeId is not { } committeeId) return membership.HasRole(Roles.Secretary);
         var committee = await committees.GetAsync(committeeId, cancellationToken);
         return committee is { IsActive: true } && committee.Members.Any(member => member.UserId == userId
             && member.Role is CommitteeRole.Chair or CommitteeRole.Secretary);

@@ -170,7 +170,7 @@ public sealed class RoomApiClient(IHttpClientFactory httpClientFactory)
             return response.StatusCode switch
             {
                 HttpStatusCode.NoContent => null,
-                HttpStatusCode.Forbidden or HttpStatusCode.Unauthorized => "فقط برگزارکننده یا دبیر/رئیس تعیین‌شدهٔ کمیته می‌تواند این مجوز را مدیریت کند.",
+                HttpStatusCode.Forbidden or HttpStatusCode.Unauthorized => "فقط برگزارکننده، دبیر سازمان در جلسهٔ عادی، یا دبیر/رئیس تعیین‌شدهٔ کمیته می‌تواند این مجوز را مدیریت کند.",
                 HttpStatusCode.NotFound => "جلسه یا شرکت‌کننده پیدا نشد.",
                 HttpStatusCode.ServiceUnavailable => "سرویس رسانه برای تغییر مجوز در دسترس نیست.",
                 _ => "تغییر مجوز اشتراک صفحه انجام نشد.",
@@ -191,7 +191,7 @@ public sealed class RoomApiClient(IHttpClientFactory httpClientFactory)
             return response.StatusCode switch
             {
                 HttpStatusCode.NoContent => null,
-                HttpStatusCode.Forbidden or HttpStatusCode.Unauthorized => "فقط برگزارکننده یا دبیر/رئیس تعیین‌شدهٔ کمیته می‌تواند این مجوز را مدیریت کند.",
+                HttpStatusCode.Forbidden or HttpStatusCode.Unauthorized => "فقط برگزارکننده، دبیر سازمان در جلسهٔ عادی، یا دبیر/رئیس تعیین‌شدهٔ کمیته می‌تواند این مجوز را مدیریت کند.",
                 HttpStatusCode.NotFound => "جلسه یا شرکت‌کننده پیدا نشد.",
                 HttpStatusCode.ServiceUnavailable => "سرویس رسانه برای تغییر مجوزها در دسترس نیست.",
                 _ => "تغییر مجوز میکروفن انجام نشد.",
@@ -212,7 +212,7 @@ public sealed class RoomApiClient(IHttpClientFactory httpClientFactory)
             return response.StatusCode switch
             {
                 HttpStatusCode.NoContent => null,
-                HttpStatusCode.Forbidden or HttpStatusCode.Unauthorized => "فقط برگزارکننده یا دبیر/رئیس تعیین‌شدهٔ کمیته می‌تواند این مجوز را مدیریت کند.",
+                HttpStatusCode.Forbidden or HttpStatusCode.Unauthorized => "فقط برگزارکننده، دبیر سازمان در جلسهٔ عادی، یا دبیر/رئیس تعیین‌شدهٔ کمیته می‌تواند این مجوز را مدیریت کند.",
                 HttpStatusCode.NotFound => "جلسه یا شرکت‌کننده پیدا نشد.",
                 _ => "تغییر مجوز وایت‌برد انجام نشد."
             };
@@ -232,7 +232,7 @@ public sealed class RoomApiClient(IHttpClientFactory httpClientFactory)
             return response.StatusCode switch
             {
                 HttpStatusCode.NoContent => null,
-                HttpStatusCode.Forbidden or HttpStatusCode.Unauthorized => "فقط برگزارکننده یا دبیر/رئیس تعیین‌شدهٔ کمیته می‌تواند این مجوز را مدیریت کند.",
+                HttpStatusCode.Forbidden or HttpStatusCode.Unauthorized => "فقط برگزارکننده، دبیر سازمان در جلسهٔ عادی، یا دبیر/رئیس تعیین‌شدهٔ کمیته می‌تواند این مجوز را مدیریت کند.",
                 HttpStatusCode.NotFound => "جلسه یا شرکت‌کننده پیدا نشد.",
                 _ => "تغییر مجوز اشتراک فایل انجام نشد."
             };

@@ -63,7 +63,7 @@ public sealed class MediaAccessService(
 
         var userId = user.RequiredUserId;
         MediaRole? role = null;
-        var isRoomManager = meeting.OrganizerId == userId || await IsCommitteeOfficerAsync(meeting, userId, cancellationToken);
+        var isRoomManager = meeting.OrganizerId == userId || await IsRoomSecretaryOrCommitteeOfficerAsync(meeting, userId, cancellationToken);
         var roomManagerIdentities = await RoomManagerIdentitiesAsync(meeting, cancellationToken);
         if (meeting.OrganizerId == userId)
         {
@@ -277,13 +277,20 @@ public sealed class MediaAccessService(
             }
         }
 
+        if (meeting.CommitteeId is null)
+        {
+            foreach (var secretary in await memberships.ListForTenantAsync(tenant.RequiredTenantId, cancellationToken))
+            {
+                if (secretary.IsActive && secretary.HasRole(Roles.Secretary)) identities.Add($"u-{secretary.UserId:N}");
+            }
+        }
         return identities.Order(StringComparer.Ordinal).ToArray();
     }
 
-    private async Task<bool> IsCommitteeOfficerAsync(Meeting meeting, Guid userId, CancellationToken cancellationToken)
+    private async Task<bool> IsRoomSecretaryOrCommitteeOfficerAsync(Meeting meeting, Guid userId, CancellationToken cancellationToken)
     {
-        if (await memberships.FindAsync(tenant.RequiredTenantId, userId, cancellationToken) is not { IsActive: true }) return false;
-        if (meeting.CommitteeId is not { } committeeId) return false;
+        if (await memberships.FindAsync(tenant.RequiredTenantId, userId, cancellationToken) is not { IsActive: true } membership) return false;
+        if (meeting.CommitteeId is not { } committeeId) return membership.HasRole(Roles.Secretary);
         var committee = await committees.GetAsync(committeeId, cancellationToken);
         return committee is { IsActive: true }
             && committee.Members.Any(member => member.UserId == userId

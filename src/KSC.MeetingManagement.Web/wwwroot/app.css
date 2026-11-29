@@ -671,8 +671,9 @@ h1:focus { outline: none; }
 .ksc-room-roster-empty { color: var(--mud-palette-text-secondary); font-size: .76rem; }
 .ksc-room-roster-list { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 15rem), 1fr)); gap: .4rem .75rem; margin: 0; padding: 0; list-style: none; }
 .ksc-room-roster-list > li { display: flex; align-items: center; gap: .55rem; min-inline-size: 0; min-block-size: 2.8rem; padding: .35rem .5rem; border-radius: 5px; background: var(--mud-palette-background); }
+.ksc-room-roster-manager-hint { color: #99f6e4; font-size: .72rem; }
 .ksc-room-roster-access { position: relative; flex: 0 0 auto; margin-inline-start: .2rem; }
-.ksc-room-roster-access > summary { padding: .28rem .5rem; border: 1px solid rgb(148 163 184 / .35); border-radius: 7px; color: #e2e8f0; background: rgb(51 65 85 / .78); cursor: pointer; font-size: .68rem; list-style: none; white-space: nowrap; }
+.ksc-room-roster-access > summary { padding: .34rem .58rem; border: 1px solid rgb(45 212 191 / .5); border-radius: 7px; color: #ccfbf1; background: rgb(13 148 136 / .22); cursor: pointer; font-size: .72rem; font-weight: 700; list-style: none; white-space: nowrap; }
 .ksc-room-roster-access > summary::-webkit-details-marker { display: none; }
 .ksc-room-roster-access > summary::before { margin-inline-end: .25rem; content: "＋"; }
 .ksc-room-roster-access[open] > summary { border-color: #5eead4; color: #99f6e4; }

@@ -340,9 +340,9 @@ public sealed partial class RoomControlService(
 
     private async Task<bool> CanManageRoomAsync(Meeting meeting, CancellationToken cancellationToken)
     {
-        if (await memberships.FindAsync(tenant.RequiredTenantId, user.RequiredUserId, cancellationToken) is not { IsActive: true }) return false;
+        if (await memberships.FindAsync(tenant.RequiredTenantId, user.RequiredUserId, cancellationToken) is not { IsActive: true } membership) return false;
         if (meeting.OrganizerId == user.RequiredUserId) return true;
-        if (meeting.CommitteeId is not { } committeeId) return false;
+        if (meeting.CommitteeId is not { } committeeId) return membership.HasRole(Roles.Secretary);
         var committee = await committees.GetAsync(committeeId, cancellationToken);
         return committee is { IsActive: true }
             && committee.Members.Any(member => member.UserId == user.RequiredUserId
@@ -354,9 +354,9 @@ public sealed partial class RoomControlService(
         if (await meetings.GetAsync(meetingId, cancellationToken) is not { } meeting) return false;
         if (!identity.StartsWith("u-", StringComparison.Ordinal)
             || !Guid.TryParseExact(identity.AsSpan(2), "N", out var userId)) return false;
-        if (await memberships.FindAsync(tenant.RequiredTenantId, userId, cancellationToken) is not { IsActive: true }) return false;
+        if (await memberships.FindAsync(tenant.RequiredTenantId, userId, cancellationToken) is not { IsActive: true } membership) return false;
         if (meeting.OrganizerId == userId) return true;
-        if (meeting.CommitteeId is not { } committeeId) return false;
+        if (meeting.CommitteeId is not { } committeeId) return membership.HasRole(Roles.Secretary);
         var committee = await committees.GetAsync(committeeId, cancellationToken);
         return committee is { IsActive: true }
             && committee.Members.Any(member => member.UserId == userId
