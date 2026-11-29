@@ -42,8 +42,12 @@ public sealed class MeetingService(
         }
 
         var id = command.Id is { } given && given != Guid.Empty ? given : Guid.NewGuid();
+        if (command.CommitteeId is null)
+        {
+            throw new MeetingDomainException("A committee is required for every meeting.");
+        }
         await EnsureCommitteeAsync(command.CommitteeId, cancellationToken);
-        await EnsureCanManageCommitteeAsync(command.CommitteeId, cancellationToken);
+        await EnsureCanCreateCommitteeMeetingAsync(command.CommitteeId, cancellationToken);
         var meeting = new Meeting(id, tenant.RequiredTenantId, command.Title, command.Mode, user.RequiredUserId);
         meeting.SetCommittee(command.CommitteeId);
         if (!string.IsNullOrWhiteSpace(command.Description))
@@ -78,6 +82,11 @@ public sealed class MeetingService(
         if (current is null)
         {
             return null;
+        }
+
+        if (command.CommitteeId is null)
+        {
+            throw new MeetingDomainException("A committee is required for every meeting.");
         }
 
         await EnsureCanManageMeetingAsync(current, cancellationToken);
@@ -241,28 +250,46 @@ public sealed class MeetingService(
     private async Task<bool> CanManageMeetingAsync(Meeting meeting, CancellationToken cancellationToken)
     {
         var membership = await memberships.FindAsync(tenant.RequiredTenantId, user.RequiredUserId, cancellationToken);
-        if (IsTenantAdmin(membership)) return true;
 
         if (meeting.CommitteeId is { } committeeId)
         {
             var committee = await committees.GetAsync(committeeId, cancellationToken);
-            return committee is { IsActive: true } && committee.Members.Any(member =>
-                member.UserId == user.RequiredUserId && member.Role is CommitteeRole.Chair or CommitteeRole.Secretary);
+            if (committee is not { IsActive: true }) return false;
+
+            var committeeMember = committee.Members.FirstOrDefault(member => member.UserId == user.RequiredUserId);
+            if (committeeMember is null) return false;
+
+            return IsTenantAdmin(membership)
+                || committeeMember.Role is CommitteeRole.Chair or CommitteeRole.Secretary;
         }
 
+        if (IsTenantAdmin(membership)) return true;
         return meeting.OrganizerId == user.RequiredUserId && membership?.HasRole(Roles.MeetingOrganizer) == true;
     }
 
     private async Task EnsureCanManageCommitteeAsync(Guid? committeeId, CancellationToken cancellationToken)
     {
         var membership = await memberships.FindAsync(tenant.RequiredTenantId, user.RequiredUserId, cancellationToken);
-        if (IsTenantAdmin(membership)) return;
         if (committeeId is null) return;
         var committee = await committees.GetAsync(committeeId.Value, cancellationToken);
-        if (committee is null || !committee.IsActive || !committee.Members.Any(member =>
-                member.UserId == user.RequiredUserId && member.Role is CommitteeRole.Chair or CommitteeRole.Secretary))
+        var committeeMember = committee?.Members.FirstOrDefault(member => member.UserId == user.RequiredUserId);
+        if (committee is not { IsActive: true } || committeeMember is null
+            || (!IsTenantAdmin(membership) && committeeMember.Role is not (CommitteeRole.Chair or CommitteeRole.Secretary)))
         {
-            throw new UnauthorizedAccessException("Only the organizer or the committee's chair/secretary may manage this meeting.");
+            throw new UnauthorizedAccessException("Only a committee chair/secretary or an organization administrator who belongs to the committee may manage this meeting.");
+        }
+    }
+
+    private async Task EnsureCanCreateCommitteeMeetingAsync(Guid? committeeId, CancellationToken cancellationToken)
+    {
+        var membership = await memberships.FindAsync(tenant.RequiredTenantId, user.RequiredUserId, cancellationToken);
+        if (IsTenantAdmin(membership) || committeeId is null) return;
+
+        var committee = await committees.GetAsync(committeeId.Value, cancellationToken);
+        if (committee is null || !committee.IsActive || !committee.Members.Any(member =>
+                member.UserId == user.RequiredUserId && member.Role == CommitteeRole.Secretary))
+        {
+            throw new UnauthorizedAccessException("Only an assigned committee secretary or an organization administrator may create this meeting.");
         }
     }
 
@@ -285,6 +312,36 @@ public sealed class MeetingService(
         await repository.GetAsync(id, cancellationToken) is { } meeting
         && meeting.OrganizerId == user.RequiredUserId;
 
+    /// <summary>Room-management delegation for the organizer or an active, assigned committee secretary/chair.</summary>
+    public async Task<bool> CanManageRoomAsync(Guid id, CancellationToken cancellationToken)
+    {
+        if (await repository.GetAsync(id, cancellationToken) is not { } meeting) return false;
+        if (await memberships.FindAsync(tenant.RequiredTenantId, user.RequiredUserId, cancellationToken) is not { IsActive: true }) return false;
+        if (meeting.OrganizerId == user.RequiredUserId) return true;
+        if (meeting.CommitteeId is not { } committeeId) return false;
+        return await committees.GetAsync(committeeId, cancellationToken) is { IsActive: true } committee
+            && committee.Members.Any(member => member.UserId == user.RequiredUserId
+                && member.Role is CommitteeRole.Chair or CommitteeRole.Secretary);
+    }
+
+    public async Task<IReadOnlyList<string>> RoomManagerIdentitiesAsync(Guid id, CancellationToken cancellationToken)
+    {
+        if (await repository.GetAsync(id, cancellationToken) is not { } meeting) return [];
+
+        var identities = new HashSet<string>(StringComparer.Ordinal) { $"u-{meeting.OrganizerId:N}" };
+        if (meeting.CommitteeId is { } committeeId
+            && await committees.GetAsync(committeeId, cancellationToken) is { IsActive: true } committee)
+        {
+            foreach (var member in committee.Members.Where(member => member.Role is CommitteeRole.Chair or CommitteeRole.Secretary))
+            {
+                if (await memberships.FindAsync(tenant.RequiredTenantId, member.UserId, cancellationToken) is { IsActive: true })
+                    identities.Add($"u-{member.UserId:N}");
+            }
+        }
+
+        return identities.Order(StringComparer.Ordinal).ToArray();
+    }
+
     public async Task<bool> CanViewAsync(Guid id, CancellationToken cancellationToken) =>
         await repository.GetAsync(id, cancellationToken) is { } meeting
         && await CanViewMeetingAsync(meeting, cancellationToken);
@@ -292,17 +349,18 @@ public sealed class MeetingService(
     public async Task<bool> CanCreateAsync(Guid? committeeId, CancellationToken cancellationToken)
     {
         var membership = await memberships.FindAsync(tenant.RequiredTenantId, user.RequiredUserId, cancellationToken);
+        if (committeeId is null)
+        {
+            return false;
+        }
         if (IsTenantAdmin(membership))
         {
-            if (committeeId is null) return true;
             return await committees.GetAsync(committeeId.Value, cancellationToken) is { IsActive: true };
         }
-        if (committeeId is null) return membership?.HasRole(Roles.MeetingOrganizer) == true
-            || membership?.HasRole(Roles.Secretary) == true;
         var committee = await committees.GetAsync(committeeId.Value, cancellationToken);
-        if (committee is not { IsActive: true }) return true;
+        if (committee is not { IsActive: true }) return false;
         return committee.Members.Any(member =>
-            member.UserId == user.RequiredUserId && member.Role is CommitteeRole.Chair or CommitteeRole.Secretary);
+            member.UserId == user.RequiredUserId && member.Role == CommitteeRole.Secretary);
     }
 
     public async Task<IReadOnlyList<MeetingDto>> ListAsync(MeetingQuery query, CancellationToken cancellationToken)
@@ -324,22 +382,21 @@ public sealed class MeetingService(
             Skip = Math.Max(0, query.Skip),
             Take = Math.Clamp(query.Take, 1, MaxPageSize),
         };
-        var membership = await memberships.FindAsync(tenant.RequiredTenantId, user.RequiredUserId, cancellationToken);
-        var maySeeAll = membership is not null && (membership.HasRole(Roles.TenantOwner) || membership.HasRole(Roles.TenantAdministrator));
         var visibleCommitteeIds = await GetVisibleCommitteeIdsAsync(cancellationToken);
         var meetings = await repository.ListAsync(bounded with
         {
             UserId = user.RequiredUserId,
             VisibleCommitteeIds = visibleCommitteeIds,
-            MaySeeAllMeetings = maySeeAll,
+            MaySeeAllMeetings = false,
         }, cancellationToken);
         return meetings.Select(MeetingDto.From).ToList();
     }
 
     private async Task<bool> CanViewMeetingAsync(Meeting meeting, CancellationToken cancellationToken)
     {
-        var membership = await memberships.FindAsync(tenant.RequiredTenantId, user.RequiredUserId, cancellationToken);
-        if (IsTenantAdmin(membership) || meeting.OrganizerId == user.RequiredUserId) return true;
+        // Tenant-wide administration does not grant visibility into committee work.
+        // Admins must have the same meeting-level relationship as any other user.
+        if (meeting.OrganizerId == user.RequiredUserId) return true;
         var invite = (await participants.ListAsync(meeting.Id, cancellationToken))
             .Any(participant => participant.UserId == user.RequiredUserId
                 && participant.Status is InvitationStatus.Invited or InvitationStatus.Accepted);

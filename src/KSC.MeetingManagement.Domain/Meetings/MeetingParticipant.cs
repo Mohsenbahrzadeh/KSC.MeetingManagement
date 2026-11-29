@@ -46,6 +46,10 @@ public sealed class MeetingParticipant
     public string? GuestName { get; private set; }
     public string? GuestEmail { get; private set; }
     public InvitationStatus Status { get; private set; }
+    public bool WhiteboardPermissionGranted { get; private set; }
+    public bool MicrophonePermissionGranted { get; private set; }
+    public bool ScreenSharePermissionGranted { get; private set; }
+    public bool FileSharePermissionGranted { get; private set; }
     public string? InviteTokenHash { get; private set; }
     public DateTimeOffset? InviteExpiresUtc { get; private set; }
 
@@ -98,7 +102,34 @@ public sealed class MeetingParticipant
     {
         Status = InvitationStatus.Revoked;
         InviteTokenHash = null;
+        WhiteboardPermissionGranted = false;
+        MicrophonePermissionGranted = false;
+        ScreenSharePermissionGranted = false;
+        FileSharePermissionGranted = false;
     }
+
+    public void SetPermission(string capability, bool allowed)
+    {
+        if (Status is not (InvitationStatus.Invited or InvitationStatus.Accepted))
+            throw new MeetingDomainException("Only an active invitee can receive room permissions.");
+        switch (capability)
+        {
+            case "whiteboard": WhiteboardPermissionGranted = allowed; break;
+            case "speak": MicrophonePermissionGranted = allowed; break;
+            case "screen-share": ScreenSharePermissionGranted = allowed; break;
+            case "file-share": FileSharePermissionGranted = allowed; break;
+            default: throw new MeetingDomainException("Unknown room permission.");
+        }
+    }
+
+    public bool HasRoomPermission(string capability) => capability switch
+    {
+        "speak" => MicrophonePermissionGranted,
+        "screen-share" => ScreenSharePermissionGranted,
+        "whiteboard" => WhiteboardPermissionGranted,
+        "file-share" => FileSharePermissionGranted,
+        _ => false
+    };
 
     /// <summary>Internal participant answers their own invitation.</summary>
     public void Respond(bool accept)
@@ -109,6 +140,13 @@ public sealed class MeetingParticipant
         }
 
         Status = accept ? InvitationStatus.Accepted : InvitationStatus.Declined;
+        if (!accept)
+        {
+            WhiteboardPermissionGranted = false;
+            MicrophonePermissionGranted = false;
+            ScreenSharePermissionGranted = false;
+            FileSharePermissionGranted = false;
+        }
     }
 
     /// <summary>Checks a guest token. Returns false for wrong, expired or revoked invitations; never throws on bad input.</summary>

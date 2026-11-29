@@ -50,6 +50,11 @@ public sealed class MeetingsController(MeetingService meetings, MeetingSearchSer
     {
         ArgumentNullException.ThrowIfNull(request);
 
+        if (request.CommitteeId is null)
+        {
+            return Problem("A committee is required for every meeting.", statusCode: StatusCodes.Status422UnprocessableEntity);
+        }
+
         if (!await meetings.CanCreateAsync(request.CommitteeId, cancellationToken)) return Forbid();
 
         try
@@ -89,6 +94,10 @@ public sealed class MeetingsController(MeetingService meetings, MeetingSearchSer
         ArgumentNullException.ThrowIfNull(request);
         if (!await meetings.ExistsAsync(id, cancellationToken)) return NotFound();
         if (!await meetings.CanManageAsync(id, cancellationToken)) return Forbid();
+        if (request.CommitteeId is null)
+        {
+            return Problem("A committee is required for every meeting.", statusCode: StatusCodes.Status422UnprocessableEntity);
+        }
         return await Mutate(() => meetings.UpdateAsync(
             id,
             new UpdateMeetingCommand(request.ExpectedVersion, request.Title, request.Description, request.Mode, request.Start, request.End, request.AllowConflicts, request.CommitteeId),

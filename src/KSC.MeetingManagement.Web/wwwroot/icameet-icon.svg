@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="ICAMEET">
+  <defs>
+    <linearGradient id="bg" x1="8" y1="4" x2="57" y2="62" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#7657FF" />
+      <stop offset="1" stop-color="#5125D8" />
+    </linearGradient>
+    <filter id="shadow" x="7" y="7" width="50" height="50" filterUnits="userSpaceOnUse">
+      <feGaussianBlur stdDeviation="1.2" />
+    </filter>
+  </defs>
+  <rect width="64" height="64" rx="19" fill="#321594" opacity=".2" filter="url(#shadow)" />
+  <rect width="64" height="64" rx="18" fill="url(#bg)" />
+  <g fill="none" stroke="#fff" stroke-linecap="round" stroke-linejoin="round">
+    <!-- Open circular conversation mark: the C frames a confident I. -->
+    <path d="M43.7 15.8A21 21 0 1 0 45 46.5" stroke-width="6.2" />
+    <path d="M32 24v18" stroke-width="5.8" />
+    <path d="M27.5 24h9" stroke-width="5.8" />
+  </g>
+  <!-- A small meeting participant / notification accent -->
+  <circle cx="45.5" cy="46.5" r="5.2" fill="#61E8D2" />
+  <circle cx="45.5" cy="46.5" r="2" fill="#fff" />
+</svg>

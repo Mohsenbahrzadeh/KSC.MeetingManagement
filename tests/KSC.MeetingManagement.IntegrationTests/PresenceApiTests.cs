@@ -36,6 +36,7 @@ public sealed class PresenceApiTests : IClassFixture<WebApplicationFactory<Progr
     private readonly Guid _auditor = Guid.NewGuid();
     private readonly Guid _participant = Guid.NewGuid();
     private readonly Guid _auditorB = Guid.NewGuid();
+    private Guid _committeeId;
     private readonly HttpClient _client;
     private readonly DateTimeOffset _t0 = new(2026, 5, 1, 10, 0, 0, TimeSpan.Zero);
     private int _eventCounter;
@@ -80,6 +81,7 @@ public sealed class PresenceApiTests : IClassFixture<WebApplicationFactory<Progr
         members.Add(new Membership(_tenant.Id, _auditor, [Roles.Auditor]));
         members.Add(new Membership(_tenant.Id, _participant, [Roles.Participant]));
         members.Add(new Membership(_tenantB.Id, _auditorB, [Roles.Auditor]));
+        _committeeId = MeetingTestData.AddCommittee(app.Services, _tenant, _host);
         return app.CreateClient(new() { AllowAutoRedirect = false });
     }
 
@@ -99,7 +101,7 @@ public sealed class PresenceApiTests : IClassFixture<WebApplicationFactory<Progr
     private async Task<MeetingDto> Meeting()
     {
         var start = _t0;
-        var response = await Api(HttpMethod.Post, "/api/v1/meetings", _tenant, _host, new { title = "x", mode = "Online", start, end = start.AddHours(1), allowConflicts = true });
+        var response = await Api(HttpMethod.Post, "/api/v1/meetings", _tenant, _host, new { title = "x", mode = "Online", start, end = start.AddHours(1), allowConflicts = true, committeeId = _committeeId });
         return (await response.Content.ReadFromJsonAsync<MeetingDto>(Json))!;
     }
 
@@ -312,7 +314,7 @@ public sealed class PresenceApiTests : IClassFixture<WebApplicationFactory<Progr
 
         var result = await Webhook(body, client: client);
 
-        Assert.Equal(HttpStatusCode.ServiceUnavailable, result.Status);
+        Assert.Equal(HttpStatusCode.Unauthorized, result.Status);
     }
 
     [Fact]

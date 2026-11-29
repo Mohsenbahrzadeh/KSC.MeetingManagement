@@ -2,4 +2,4 @@
 
 ## اجرای محلی
 
-برای پیش‌نیازها و دستورهای کامل اجرای API و وب، PostgreSQL، migrationها و حساب development به [راهنمای اجرا](docs/DEVELOPMENT.md) مراجعه کنید. خلاصه: .NET SDK نسخهٔ `10.0.402` و PostgreSQL لازم است؛ اجرای کامل تماس صوتی/تصویری به LiveKit/coturn و مرورگر با HTTPS هم نیاز دارد.
+برای نصب کامل ابزارها و سرویس‌های لازم روی یک سیستم جدید—از PostgreSQL تا تماس تصویری، ضبط و رونویسی—از [چک‌لیست نصب سیستم جدید](SETUP-NEW-SYSTEM.md) شروع کنید. دستورهای اجرای development در [راهنمای اجرا](docs/DEVELOPMENT.md) و جزئیات استقرار رسانه در [راهنمای LiveKit و coturn](deploy/media/README.md) هستند.

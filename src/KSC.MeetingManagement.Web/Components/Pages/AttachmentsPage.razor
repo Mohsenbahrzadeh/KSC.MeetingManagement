@@ -15,8 +15,8 @@
 @if (CanEdit)
 {
     <MudPaper Class="ksc-upload-panel pa-3 mb-3" Outlined="true" Elevation="0">
-        <label for="attachment-file">انتخاب فایل (حداکثر ۱۰ مگابایت: PDF، تصویر، سند آفیس یا متن)</label>
-        <InputFile id="attachment-file" OnChange="SelectFile" accept=".pdf,.png,.jpg,.jpeg,.docx,.xlsx,.pptx,.txt" disabled="@_busy" />
+        <label for="attachment-file">انتخاب فایل (حداکثر ۵۰ مگابایت: PDF، تصویر، سند آفیس، ویدئو، صوت یا متن)</label>
+        <InputFile id="attachment-file" OnChange="SelectFile" accept=".pdf,.png,.jpg,.jpeg,.docx,.xlsx,.pptx,.txt,.mp4,.m4v,.webm,.mp3,.wav,.ogg,.m4a" disabled="@_busy" />
         @if (_file is not null)
         {
             <MudText>@_file.Name</MudText>
@@ -81,7 +81,7 @@
     private void SelectFile(InputFileChangeEventArgs args)
     {
         _file = args.File;
-        _actionError = _file.Size > AttachmentOptions.DefaultMaxBytes ? "حجم فایل نباید بیشتر از ۱۰ مگابایت باشد." : null;
+        _actionError = _file.Size > AttachmentOptions.DefaultMaxBytes ? "حجم فایل نباید بیشتر از ۵۰ مگابایت باشد." : null;
     }
 
     private async Task UploadAsync()
@@ -89,7 +89,7 @@
         if (!CanEdit || _busy || _file is null) return;
         if (_file.Size > AttachmentOptions.DefaultMaxBytes)
         {
-            _actionError = "حجم فایل نباید بیشتر از ۱۰ مگابایت باشد.";
+            _actionError = "حجم فایل نباید بیشتر از ۵۰ مگابایت باشد.";
             return;
         }
         _busy = true;

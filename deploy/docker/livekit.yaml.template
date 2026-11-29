@@ -1,0 +1,14 @@
+port: 7880
+log_level: info
+rtc:
+  tcp_port: 7881
+  port_range_start: 50000
+  port_range_end: 50100
+  use_external_ip: false
+  node_ip: 127.0.0.1
+keys:
+  __LIVEKIT_API_KEY__: __LIVEKIT_API_SECRET__
+webhook:
+  api_key: __LIVEKIT_API_KEY__
+  urls:
+    - http://api:8080/api/v1/media/webhook

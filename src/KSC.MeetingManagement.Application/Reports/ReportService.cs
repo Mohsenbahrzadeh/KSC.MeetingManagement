@@ -1,4 +1,5 @@
 using KSC.MeetingManagement.Application.Actions;
+using KSC.MeetingManagement.Application.Identity;
 using KSC.MeetingManagement.Application.Meetings;
 using KSC.MeetingManagement.Domain.Meetings;
 
@@ -53,16 +54,16 @@ public sealed record ResolutionsSummary(int Total, int Draft, int Adopted, int R
 /// <summary>Read-only aggregation port. Implementations must only read the current tenant's data.</summary>
 public interface IReportRepository
 {
-    Task<MeetingReport> MeetingsAsync(MeetingReportQuery query, CancellationToken cancellationToken);
+    Task<MeetingReport> MeetingsAsync(MeetingReportQuery query, Guid userId, CancellationToken cancellationToken);
 
-    Task<IReadOnlyList<AttendanceRow>> AttendanceAsync(DateTimeOffset fromUtc, DateTimeOffset toUtc, int skip, int take, CancellationToken cancellationToken);
+    Task<IReadOnlyList<AttendanceRow>> AttendanceAsync(DateTimeOffset fromUtc, DateTimeOffset toUtc, int skip, int take, Guid userId, CancellationToken cancellationToken);
 
-    Task<ActionsSummary> ActionsAsync(DateOnly today, DateOnly? dueFrom, DateOnly? dueTo, CancellationToken cancellationToken);
+    Task<ActionsSummary> ActionsAsync(DateOnly today, DateOnly? dueFrom, DateOnly? dueTo, Guid userId, CancellationToken cancellationToken);
 
-    Task<ResolutionsSummary> ResolutionsAsync(DateTimeOffset fromUtc, DateTimeOffset toUtc, CancellationToken cancellationToken);
+    Task<ResolutionsSummary> ResolutionsAsync(DateTimeOffset fromUtc, DateTimeOffset toUtc, Guid userId, CancellationToken cancellationToken);
 }
 
-public sealed class ReportService(IReportRepository repository, ActionItemService actions)
+public sealed class ReportService(IReportRepository repository, ActionItemService actions, ICurrentUser user)
 {
     public const int MaxPageSize = 500;
     public static readonly TimeSpan MaxRange = TimeSpan.FromDays(366);
@@ -71,13 +72,13 @@ public sealed class ReportService(IReportRepository repository, ActionItemServic
     {
         ArgumentNullException.ThrowIfNull(query);
         ValidateRange(query.From, query.To);
-        return repository.MeetingsAsync(query with { Skip = Math.Max(0, query.Skip), Take = Math.Clamp(query.Take, 1, MaxPageSize) }, cancellationToken);
+        return repository.MeetingsAsync(query with { Skip = Math.Max(0, query.Skip), Take = Math.Clamp(query.Take, 1, MaxPageSize) }, user.RequiredUserId, cancellationToken);
     }
 
     public Task<IReadOnlyList<AttendanceRow>> AttendanceAsync(DateTimeOffset from, DateTimeOffset to, int skip, int take, CancellationToken cancellationToken)
     {
         ValidateRange(from, to);
-        return repository.AttendanceAsync(from, to, Math.Max(0, skip), Math.Clamp(take, 1, MaxPageSize), cancellationToken);
+        return repository.AttendanceAsync(from, to, Math.Max(0, skip), Math.Clamp(take, 1, MaxPageSize), user.RequiredUserId, cancellationToken);
     }
 
     /// <summary>Action counts by status and overdue count (overdue measured at today in the tenant time zone), optionally for a due-date window.</summary>
@@ -88,13 +89,13 @@ public sealed class ReportService(IReportRepository repository, ActionItemServic
             throw new ArgumentException("Range end cannot be before its start.");
         }
 
-        return repository.ActionsAsync(actions.Today(), dueFrom, dueTo, cancellationToken);
+        return repository.ActionsAsync(actions.Today(), dueFrom, dueTo, user.RequiredUserId, cancellationToken);
     }
 
     public Task<ResolutionsSummary> ResolutionsAsync(DateTimeOffset from, DateTimeOffset to, CancellationToken cancellationToken)
     {
         ValidateRange(from, to);
-        return repository.ResolutionsAsync(from, to, cancellationToken);
+        return repository.ResolutionsAsync(from, to, user.RequiredUserId, cancellationToken);
     }
 
     /// <summary>Spreadsheet text for the meetings report. Cells that could be read as formulas are neutralised.</summary>

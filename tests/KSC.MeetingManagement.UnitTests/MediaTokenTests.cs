@@ -88,6 +88,7 @@ public class MediaTokenTests
     [InlineData(MediaRole.Participant, false, true, true, true)]
     [InlineData(MediaRole.Guest, false, true, true, true)]
     [InlineData(MediaRole.Observer, false, false, true, false)]
+    [InlineData(MediaRole.RoomManager, false, true, true, true)]
     public void Capabilities_follow_the_role(MediaRole role, bool admin, bool publish, bool subscribe, bool data)
     {
         var video = Payload(Service().Issue(Request(role)).Token).GetProperty("video");
@@ -97,6 +98,44 @@ public class MediaTokenTests
         Assert.Equal(subscribe, video.GetProperty("canSubscribe").GetBoolean());
         Assert.Equal(data, video.GetProperty("canPublishData").GetBoolean());
         Assert.True(video.GetProperty("roomJoin").GetBoolean());
+    }
+
+    [Fact]
+    public void Room_manager_token_does_not_grant_livekit_room_admin()
+    {
+        var request = Request(MediaRole.RoomManager);
+        var video = Payload(Service().Issue(request).Token).GetProperty("video");
+
+        Assert.False(video.GetProperty("roomAdmin").GetBoolean());
+        Assert.True(video.GetProperty("canPublish").GetBoolean());
+        var sources = video.GetProperty("canPublishSources").EnumerateArray().Select(value => value.GetString()).ToArray();
+        Assert.Contains("microphone", sources);
+        Assert.Contains("screen_share", sources);
+    }
+
+    [Fact]
+    public void Only_the_identity_listed_as_active_room_manager_gets_delegated_media_sources()
+    {
+        var microphonePermissions = new[] { "u-manager" };
+        var screenSharePermissions = new[] { "u-manager" };
+        var delegated = Request(MediaRole.Participant, identity: "u-manager") with
+        {
+            MicrophonePermissionIdentities = microphonePermissions,
+            ScreenSharePermissionIdentities = screenSharePermissions
+        };
+        var ordinary = Request(MediaRole.Participant, identity: "u-member") with
+        {
+            MicrophonePermissionIdentities = microphonePermissions,
+            ScreenSharePermissionIdentities = screenSharePermissions
+        };
+        var managerVideo = Payload(Service().Issue(delegated).Token).GetProperty("video");
+        var memberVideo = Payload(Service().Issue(ordinary).Token).GetProperty("video");
+
+        Assert.False(managerVideo.GetProperty("roomAdmin").GetBoolean());
+        Assert.Contains(managerVideo.GetProperty("canPublishSources").EnumerateArray(), source => source.GetString() == "microphone");
+        Assert.Contains(managerVideo.GetProperty("canPublishSources").EnumerateArray(), source => source.GetString() == "screen_share");
+        Assert.DoesNotContain(memberVideo.GetProperty("canPublishSources").EnumerateArray(), source => source.GetString() == "microphone");
+        Assert.DoesNotContain(memberVideo.GetProperty("canPublishSources").EnumerateArray(), source => source.GetString() == "screen_share");
     }
 
     [Fact]
@@ -112,6 +151,7 @@ public class MediaTokenTests
         }
 
         var hostSources = Payload(Service().Issue(Request(MediaRole.Host)).Token).GetProperty("video").GetProperty("canPublishSources");
+        Assert.Contains(hostSources.EnumerateArray(), e => e.GetString() == "microphone");
         Assert.Contains(hostSources.EnumerateArray(), e => e.GetString() == "screen_share");
         foreach (var role in new[] { MediaRole.Participant, MediaRole.Guest })
         {

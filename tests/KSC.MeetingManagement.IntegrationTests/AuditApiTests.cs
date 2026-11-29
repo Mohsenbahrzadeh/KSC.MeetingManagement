@@ -27,6 +27,7 @@ public sealed class AuditApiTests : IClassFixture<WebApplicationFactory<Program>
     private readonly Guid _participant = Guid.NewGuid();
     private readonly Guid _auditor = Guid.NewGuid();
     private readonly Guid _auditorB = Guid.NewGuid();
+    private readonly Guid _committeeId;
     private readonly HttpClient _client;
 
     public AuditApiTests(WebApplicationFactory<Program> factory)
@@ -48,6 +49,8 @@ public sealed class AuditApiTests : IClassFixture<WebApplicationFactory<Program>
         members.Add(new Membership(_tenantA.Id, _participant, [Roles.Participant]));
         members.Add(new Membership(_tenantA.Id, _auditor, [Roles.Auditor]));
         members.Add(new Membership(_tenantB.Id, _auditorB, [Roles.Auditor]));
+
+        _committeeId = MeetingTestData.AddCommittee(app.Services, _tenantA, _organizer);
 
         _client = app.CreateClient(new() { AllowAutoRedirect = false });
     }
@@ -76,7 +79,7 @@ public sealed class AuditApiTests : IClassFixture<WebApplicationFactory<Program>
 
     private async Task<MeetingDto> CreateMeeting(string? correlation = null)
     {
-        var response = await Send(HttpMethod.Post, "/api/v1/meetings", _tenantA, _organizer, new { title = "Board", mode = "Online" }, correlation);
+        var response = await Send(HttpMethod.Post, "/api/v1/meetings", _tenantA, _organizer, new { title = "Board", mode = "Online", committeeId = _committeeId }, correlation);
         return (await response.Content.ReadFromJsonAsync<MeetingDto>(Json))!;
     }
 
@@ -230,4 +233,3 @@ public class AuditOutcomeMappingTests
     public void Status_codes_map_to_outcomes(int status, AuditOutcome expected) =>
         Assert.Equal(expected, KSC.MeetingManagement.Api.Observability.AuditedAttribute.OutcomeOf(status));
 }
-

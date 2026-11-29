@@ -28,6 +28,7 @@ public sealed class LiveKitTokenService(MediaOptions options, TimeProvider clock
 {
     private const int MaxNameLength = 100;
     private static readonly string[] HostSources = ["camera", "microphone", "screen_share", "screen_share_audio"];
+    private static readonly string[] RoomManagerSources = ["camera", "microphone", "screen_share", "screen_share_audio"];
     private static readonly string[] ParticipantSources = ["camera"];
 
     public bool IsConfigured => options.IsComplete;
@@ -64,14 +65,15 @@ public sealed class LiveKitTokenService(MediaOptions options, TimeProvider clock
             ["nbf"] = now.ToUnixTimeSeconds(),
             ["iat"] = now.ToUnixTimeSeconds(),
             ["exp"] = expires.ToUnixTimeSeconds(),
-            ["video"] = Grant(request.Room, request.Role),
+            ["video"] = Grant(request.Room, request),
         };
 
         return new MediaToken(Sign(payload), options.ServerUrl!, request.Room, request.Identity, request.Role, expires, string.Empty);
     }
 
-    private static Dictionary<string, object> Grant(string room, MediaRole role)
+    private static Dictionary<string, object> Grant(string room, MediaTokenRequest request)
     {
+        var role = request.Role;
         var grant = new Dictionary<string, object>
         {
             ["room"] = room,
@@ -91,7 +93,20 @@ public sealed class LiveKitTokenService(MediaOptions options, TimeProvider clock
 
         if (role != MediaRole.Observer)
         {
-            grant["canPublishSources"] = role == MediaRole.Host ? HostSources : ParticipantSources;
+            var hasMicrophonePermission = request.Role is MediaRole.Participant or MediaRole.Guest
+                && request.MicrophonePermissionIdentities?.Contains(request.Identity, StringComparer.Ordinal) == true;
+            var hasScreenSharePermission = request.Role is MediaRole.Participant or MediaRole.Guest
+                && request.ScreenSharePermissionIdentities?.Contains(request.Identity, StringComparer.Ordinal) == true;
+            grant["canPublishSources"] = role switch
+            {
+                MediaRole.Host => HostSources,
+                MediaRole.RoomManager => RoomManagerSources,
+                MediaRole.Participant or MediaRole.Guest => ParticipantSources
+                    .Concat(hasMicrophonePermission ? ["microphone"] : [])
+                    .Concat(hasScreenSharePermission ? ["screen_share", "screen_share_audio"] : [])
+                    .ToArray(),
+                _ => ParticipantSources
+            };
         }
 
         return grant;

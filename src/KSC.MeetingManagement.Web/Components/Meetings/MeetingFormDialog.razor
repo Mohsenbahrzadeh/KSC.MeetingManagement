@@ -1,41 +1,53 @@
 @using KSC.MeetingManagement.Application.Meetings
 @using KSC.MeetingManagement.Calendar
 @using KSC.MeetingManagement.Calendar.Components
+@using KSC.MeetingManagement.Application.Committees
 @using KSC.MeetingManagement.Domain.Meetings
 @using KSC.MeetingManagement.Web.Services
 @implements IDisposable
 @inject MeetingsApiClient Api
+@inject CommitteesApiClient CommitteesApi
 @inject ISnackbar Snackbar
 
 <MudDialog>
     <DialogContent>
-        <StatePanel State="_panel" ErrorText="@_loadError" OnRetry="LoadAsync">
-            <div class="ksc-form-grid">
-                <MudTextField Class="ksc-form-span-2" @bind-Value="_model.Title" Label="عنوان" Required="true" Immediate="true" MaxLength="MeetingFormModel.MaxTitleLength"
+        <StatePanel State="_panel" ErrorText="@_loadError" OnRetry="ReloadAsync">
+            <div class="ksc-meeting-form ksc-form-grid">
+                <MudTextField Class="ksc-form-span-2" @bind-Value="_model.Title" Label="عنوان جلسه" Required="true" Immediate="true" MaxLength="MeetingFormModel.MaxTitleLength"
                               Error="@HasError(nameof(MeetingFormModel.Title))" ErrorText="@ErrorOf(nameof(MeetingFormModel.Title))" Disabled="_saving" />
-                <div class="ksc-form-span-2">
-                    <KscRichTextEditor @bind-Value="_model.Description" Label="توضیحات جلسه" MaxLength="MeetingFormModel.MaxDescriptionLength"
-                                       Error="@ErrorOf(nameof(MeetingFormModel.Description))" Disabled="_saving" />
-                </div>
+                <MudSelect T="Guid?" @bind-Value="_model.CommitteeId" Label="کمیتهٔ مربوط" Required="true"
+                           Error="@HasError(nameof(MeetingFormModel.CommitteeId))"
+                           ErrorText="@ErrorOf(nameof(MeetingFormModel.CommitteeId))"
+                           Disabled="@(_saving || _committees.Count == 0)">
+                    @foreach (var committee in _committees)
+                    {
+                        <MudSelectItem T="Guid?" Value="@((Guid?)committee.Id)">@committee.Name</MudSelectItem>
+                    }
+                </MudSelect>
                 <MudSelect T="MeetingMode" @bind-Value="_model.Mode" Label="نوع برگزاری" Disabled="_saving">
                     <MudSelectItem Value="MeetingMode.InPerson">حضوری</MudSelectItem>
                     <MudSelectItem Value="MeetingMode.Online">آنلاین</MudSelectItem>
                     <MudSelectItem Value="MeetingMode.Hybrid">ترکیبی</MudSelectItem>
                 </MudSelect>
-
-                <div>
-                    <KscJalaliDatePicker @bind-Value="_model.Date" Label="تاریخ" Required="true" Disabled="_saving" />
-                    @if (HasError(nameof(MeetingFormModel.Date)))
-                    {
-                        <MudText Color="Color.Error" Typo="Typo.caption" role="alert">@ErrorOf(nameof(MeetingFormModel.Date))</MudText>
-                    }
+                <div class="ksc-form-span-2">
+                    <KscRichTextEditor @bind-Value="_model.Description" Label="توضیحات جلسه" MaxLength="MeetingFormModel.MaxDescriptionLength"
+                                       Error="@ErrorOf(nameof(MeetingFormModel.Description))" Disabled="_saving" />
                 </div>
 
-                <div class="ksc-form-time-row ksc-form-span-2">
-                    <MudTimePicker @bind-Time="_model.StartTime" Label="ساعت شروع" Editable="true" AmPm="false" Disabled="_saving"
-                                   Error="@HasError(nameof(MeetingFormModel.StartTime))" ErrorText="@ErrorOf(nameof(MeetingFormModel.StartTime))" />
-                    <MudTimePicker @bind-Time="_model.EndTime" Label="ساعت پایان" Editable="true" AmPm="false" Disabled="_saving"
-                                   Error="@HasError(nameof(MeetingFormModel.EndTime))" ErrorText="@ErrorOf(nameof(MeetingFormModel.EndTime))" />
+                <div class="ksc-meeting-schedule ksc-form-span-2">
+                    <div>
+                        <KscJalaliDatePicker @bind-Value="_model.Date" Label="تاریخ" Required="true" Disabled="_saving" />
+                        @if (HasError(nameof(MeetingFormModel.Date)))
+                        {
+                            <MudText Color="Color.Error" Typo="Typo.caption" role="alert">@ErrorOf(nameof(MeetingFormModel.Date))</MudText>
+                        }
+                    </div>
+                    <div class="ksc-form-time-row">
+                        <MudTimePicker @bind-Time="_model.StartTime" Label="ساعت شروع" Editable="true" AmPm="false" Disabled="_saving"
+                                       Error="@HasError(nameof(MeetingFormModel.StartTime))" ErrorText="@ErrorOf(nameof(MeetingFormModel.StartTime))" />
+                        <MudTimePicker @bind-Time="_model.EndTime" Label="ساعت پایان" Editable="true" AmPm="false" Disabled="_saving"
+                                       Error="@HasError(nameof(MeetingFormModel.EndTime))" ErrorText="@ErrorOf(nameof(MeetingFormModel.EndTime))" />
+                    </div>
                 </div>
 
                 @if (_serverError is not null)
@@ -70,6 +82,7 @@
 @code {
     private readonly CancellationTokenSource _cts = new();
     private MeetingFormModel _model = new();
+    private readonly List<CommitteeDto> _committees = [];
     private IReadOnlyDictionary<string, string> _errors = new Dictionary<string, string>();
     private PanelState _panel = PanelState.Ready;
     private string _loadError = "بارگیری جلسه ناموفق بود.";
@@ -94,10 +107,46 @@
         if (MeetingId is null)
         {
             _model = Slot is { } slot ? MeetingFormModel.FromSlot(slot, Layout) : new MeetingFormModel();
+        }
+
+        await ReloadAsync();
+    }
+
+    private async Task ReloadAsync()
+    {
+        _panel = PanelState.Loading;
+        _committees.Clear();
+        await LoadCommitteesAsync();
+        if (_panel == PanelState.Error || MeetingId is null)
+        {
+            return;
+        }
+        await LoadAsync();
+    }
+
+    private async Task LoadCommitteesAsync()
+    {
+        var result = await CommitteesApi.ListAsync(_cts.Token);
+        if (!result.Succeeded || result.Value is null)
+        {
+            _loadError = result.Message ?? "بارگیری فهرست کمیته‌ها ناموفق بود.";
+            _panel = PanelState.Error;
             return;
         }
 
-        await LoadAsync();
+        _committees.AddRange(result.Value.Where(c => c.IsActive).OrderBy(c => c.Name));
+        if (_committees.Count == 0)
+        {
+            _loadError = "برای ایجاد جلسه ابتدا باید یک کمیتهٔ فعال تعریف شود.";
+            _panel = PanelState.Error;
+            return;
+        }
+
+        if (MeetingId is null)
+        {
+            _model.CommitteeId = _committees[0].Id;
+            _panel = PanelState.Ready;
+        }
     }
 
     private async Task LoadAsync()
@@ -108,6 +157,7 @@
         {
             _version = meeting.Version;
             _model = MeetingFormModel.FromMeeting(meeting.Title, meeting.Description, meeting.Mode, meeting.StartUtc, meeting.EndUtc, Layout);
+            _model.CommitteeId = meeting.CommitteeId;
             _panel = PanelState.Ready;
         }
         else
@@ -131,7 +181,7 @@
         try
         {
             var slot = _model.ToSlot(Layout);
-            var input = new MeetingInput(_model.Title.Trim(), _model.Description, _model.Mode, slot.StartUtc, slot.EndUtc, allowConflicts);
+            var input = new MeetingInput(_model.Title.Trim(), _model.Description, _model.Mode, slot.StartUtc, slot.EndUtc, allowConflicts, _model.CommitteeId!.Value);
             var result = MeetingId is { } id
                 ? await Api.UpdateAsync(id, _version, input, _cts.Token)
                 : await Api.CreateAsync(_newId, input, _cts.Token);

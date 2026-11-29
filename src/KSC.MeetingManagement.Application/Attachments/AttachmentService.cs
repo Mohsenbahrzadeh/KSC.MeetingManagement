@@ -1,6 +1,7 @@
 using System.Security.Cryptography;
 using KSC.MeetingManagement.Application.Identity;
 using KSC.MeetingManagement.Application.Meetings;
+using KSC.MeetingManagement.Application.Participants;
 using KSC.MeetingManagement.Application.Tenants;
 using KSC.MeetingManagement.Domain.Meetings;
 
@@ -8,7 +9,7 @@ namespace KSC.MeetingManagement.Application.Attachments;
 
 public sealed class AttachmentOptions
 {
-    public const long DefaultMaxBytes = 10 * 1024 * 1024;
+    public const long DefaultMaxBytes = 50 * 1024 * 1024;
 
     public long MaxBytes { get; set; } = DefaultMaxBytes;
 }
@@ -54,6 +55,7 @@ public sealed class AttachmentService(
     IFileStore files,
     ITenantContext tenant,
     ICurrentUser user,
+    IParticipantRepository participants,
     TimeProvider clock,
     AttachmentOptions options)
 {
@@ -68,9 +70,23 @@ public sealed class AttachmentService(
         [".xlsx"] = ("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", b => StartsWith(b, 0x50, 0x4B, 0x03, 0x04)),
         [".pptx"] = ("application/vnd.openxmlformats-officedocument.presentationml.presentation", b => StartsWith(b, 0x50, 0x4B, 0x03, 0x04)),
         [".txt"] = ("text/plain", b => !b.Contains((byte)0)),
+        [".mp4"] = ("video/mp4", b => b.Length >= 12 && b.AsSpan(4, 4).SequenceEqual("ftyp"u8)),
+        [".m4v"] = ("video/mp4", b => b.Length >= 12 && b.AsSpan(4, 4).SequenceEqual("ftyp"u8)),
+        [".webm"] = ("video/webm", b => StartsWith(b, 0x1A, 0x45, 0xDF, 0xA3)),
+        [".mp3"] = ("audio/mpeg", b => StartsWith(b, 0x49, 0x44, 0x33) || b.Length >= 2 && b[0] == 0xFF && (b[1] & 0xE0) == 0xE0),
+        [".wav"] = ("audio/wav", b => b.Length >= 12 && StartsWith(b, 0x52, 0x49, 0x46, 0x46) && b.AsSpan(8, 4).SequenceEqual("WAVE"u8)),
+        [".ogg"] = ("audio/ogg", b => StartsWith(b, 0x4F, 0x67, 0x67, 0x53)),
+        [".m4a"] = ("audio/mp4", b => b.Length >= 12 && b.AsSpan(4, 4).SequenceEqual("ftyp"u8)),
     };
 
     public static IReadOnlyCollection<string> AllowedExtensions => Allowed.Keys;
+
+    public async Task<bool> CanUploadRoomShareAsync(Guid meetingId, CancellationToken cancellationToken)
+    {
+        if (await meetings.GetAsync(meetingId, cancellationToken) is null) return false;
+        var participant = await participants.FindByIdentityAsync(meetingId, $"u-{user.RequiredUserId:N}", cancellationToken);
+        return participant is { Status: InvitationStatus.Invited or InvitationStatus.Accepted, FileSharePermissionGranted: true };
+    }
 
     /// <summary>Stores a file. Returns null if the meeting does not exist in the current tenant.</summary>
     public async Task<AttachmentDto?> UploadAsync(Guid meetingId, string? fileName, Stream content, CancellationToken cancellationToken)

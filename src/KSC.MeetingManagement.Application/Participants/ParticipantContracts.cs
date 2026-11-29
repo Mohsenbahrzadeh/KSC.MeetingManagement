@@ -10,12 +10,14 @@ public sealed record ParticipantDto(
     string? GuestName,
     string? GuestEmail,
     InvitationStatus Status,
-    DateTimeOffset? InviteExpiresUtc)
+    DateTimeOffset? InviteExpiresUtc,
+    bool WhiteboardPermissionGranted = false,
+    bool FileSharePermissionGranted = false)
 {
     public static ParticipantDto From(MeetingParticipant p)
     {
         ArgumentNullException.ThrowIfNull(p);
-        return new(p.Id, p.MeetingId, p.Kind, p.UserId, p.GuestName, p.GuestEmail, p.Status, p.InviteExpiresUtc);
+        return new(p.Id, p.MeetingId, p.Kind, p.UserId, p.GuestName, p.GuestEmail, p.Status, p.InviteExpiresUtc, p.WhiteboardPermissionGranted, p.FileSharePermissionGranted);
     }
 }
 
@@ -28,6 +30,8 @@ public interface IParticipantRepository
     Task<MeetingParticipant?> GetAsync(Guid meetingId, Guid participantId, CancellationToken cancellationToken);
 
     Task<IReadOnlyList<MeetingParticipant>> ListAsync(Guid meetingId, CancellationToken cancellationToken);
+
+    Task<MeetingParticipant?> FindByIdentityAsync(Guid meetingId, string identity, CancellationToken cancellationToken);
 
     Task<bool> HasInternalAsync(Guid meetingId, Guid userId, CancellationToken cancellationToken);
 

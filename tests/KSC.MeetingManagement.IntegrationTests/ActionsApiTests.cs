@@ -32,6 +32,7 @@ public sealed class ActionsApiTests : IClassFixture<WebApplicationFactory<Progra
     private readonly Guid _outsider = Guid.NewGuid();
     private readonly Guid _organizerB = Guid.NewGuid();
     private readonly Guid _auditorB = Guid.NewGuid();
+    private readonly Guid _committeeId;
     private readonly HttpClient _client;
 
     public ActionsApiTests(WebApplicationFactory<Program> factory)
@@ -58,6 +59,8 @@ public sealed class ActionsApiTests : IClassFixture<WebApplicationFactory<Progra
         members.Add(new Membership(_tenantB.Id, _organizerB, [Roles.MeetingOrganizer]));
         members.Add(new Membership(_tenantB.Id, _auditorB, [Roles.Auditor]));
 
+        _committeeId = MeetingTestData.AddCommittee(app.Services, _tenantA, _organizer, _secretary);
+
         _client = app.CreateClient(new() { AllowAutoRedirect = false });
     }
 
@@ -83,7 +86,7 @@ public sealed class ActionsApiTests : IClassFixture<WebApplicationFactory<Progra
 
     private async Task<Guid> CreateMeeting()
     {
-        var response = await Send(HttpMethod.Post, "/api/v1/meetings", _tenantA, _organizer, new { title = "Board", mode = "Online" });
+        var response = await Send(HttpMethod.Post, "/api/v1/meetings", _tenantA, _organizer, new { title = "Board", mode = "Online", committeeId = _committeeId });
         return (await response.Content.ReadFromJsonAsync<MeetingDto>(Json))!.Id;
     }
 

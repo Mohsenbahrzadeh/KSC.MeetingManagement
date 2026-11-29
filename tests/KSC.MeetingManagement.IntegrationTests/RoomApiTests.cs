@@ -31,6 +31,7 @@ public sealed class RoomApiTests : IClassFixture<WebApplicationFactory<Program>>
     private readonly Guid _invited = Guid.NewGuid();
     private readonly Guid _stranger = Guid.NewGuid();
     private readonly Guid _organizerB = Guid.NewGuid();
+    private Guid _committeeId;
     private readonly HttpClient _client;
 
     public RoomApiTests(WebApplicationFactory<Program> factory)
@@ -75,6 +76,7 @@ public sealed class RoomApiTests : IClassFixture<WebApplicationFactory<Program>>
         members.Add(new Membership(_tenantA.Id, _invited, [Roles.Participant]));
         members.Add(new Membership(_tenantA.Id, _stranger, [Roles.Participant]));
         members.Add(new Membership(_tenantB.Id, _organizerB, [Roles.MeetingOrganizer]));
+        _committeeId = MeetingTestData.AddCommittee(app.Services, _tenantA, _organizer);
         return app.CreateClient(new() { AllowAutoRedirect = false });
     }
 
@@ -101,7 +103,7 @@ public sealed class RoomApiTests : IClassFixture<WebApplicationFactory<Program>>
     private async Task<Guid> CreateMeeting(string mode = "Online", DateTimeOffset? start = null, HttpClient? client = null)
     {
         var s = start ?? _start;
-        var response = await Send(client ?? _client, HttpMethod.Post, "/api/v1/meetings", _tenantA, _organizer, new { title = "Board", mode, start = s, end = s.AddHours(1), allowConflicts = true });
+        var response = await Send(client ?? _client, HttpMethod.Post, "/api/v1/meetings", _tenantA, _organizer, new { title = "Board", mode, start = s, end = s.AddHours(1), allowConflicts = true, committeeId = _committeeId });
         Assert.Equal(HttpStatusCode.Created, response.StatusCode);
         return (await response.Content.ReadFromJsonAsync<MeetingDto>(Json))!.Id;
     }
@@ -202,7 +204,7 @@ public sealed class RoomApiTests : IClassFixture<WebApplicationFactory<Program>>
         var cancelledId = await CreateMeeting();
         var cancelled = (await (await Send(HttpMethod.Get, $"/api/v1/meetings/{cancelledId}", _tenantA, _organizer)).Content.ReadFromJsonAsync<MeetingDto>(Json))!;
         await Send(HttpMethod.Post, $"/api/v1/meetings/{cancelledId}/cancel", _tenantA, _organizer, new { expectedVersion = cancelled.Version, reason = "x" });
-        var draft = (await (await Send(HttpMethod.Post, "/api/v1/meetings", _tenantA, _organizer, new { title = "d", mode = "Online" })).Content.ReadFromJsonAsync<MeetingDto>(Json))!;
+        var draft = (await (await Send(HttpMethod.Post, "/api/v1/meetings", _tenantA, _organizer, new { title = "d", mode = "Online", committeeId = _committeeId })).Content.ReadFromJsonAsync<MeetingDto>(Json))!;
         _clock.Now = _start;
 
         var a = await Send(HttpMethod.Post, Url(inPerson, "join"), _tenantA, _organizer, new { });

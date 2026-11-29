@@ -7,7 +7,7 @@ using KSC.MeetingManagement.Domain.Meetings;
 
 namespace KSC.MeetingManagement.Web.Services;
 
-public sealed record MeetingInput(string Title, string? Description, MeetingMode Mode, DateTimeOffset Start, DateTimeOffset End, bool AllowConflicts);
+public sealed record MeetingInput(string Title, string? Description, MeetingMode Mode, DateTimeOffset Start, DateTimeOffset End, bool AllowConflicts, Guid CommitteeId);
 
 /// <summary>Typed client for the meetings REST API used by dialogs and the calendar.</summary>
 public sealed class MeetingsApiClient(IHttpClientFactory httpClientFactory)
@@ -29,7 +29,7 @@ public sealed class MeetingsApiClient(IHttpClientFactory httpClientFactory)
         return SendAsync(
             c => c.PostAsJsonAsync(
                 new Uri("api/v1/meetings", UriKind.Relative),
-                new { id, input.Title, input.Description, input.Mode, input.Start, input.End, input.AllowConflicts },
+                new { id, input.Title, input.Description, input.Mode, input.Start, input.End, input.AllowConflicts, input.CommitteeId },
                 Json,
                 cancellationToken),
             cancellationToken);
@@ -41,7 +41,7 @@ public sealed class MeetingsApiClient(IHttpClientFactory httpClientFactory)
         return SendAsync(
             c => c.PutAsJsonAsync(
                 new Uri($"api/v1/meetings/{id}", UriKind.Relative),
-                new { expectedVersion, input.Title, input.Description, input.Mode, input.Start, input.End, input.AllowConflicts },
+                new { expectedVersion, input.Title, input.Description, input.Mode, input.Start, input.End, input.AllowConflicts, input.CommitteeId },
                 Json,
                 cancellationToken),
             cancellationToken);

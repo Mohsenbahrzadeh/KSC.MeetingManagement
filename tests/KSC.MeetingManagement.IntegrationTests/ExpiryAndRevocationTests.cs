@@ -28,6 +28,7 @@ public sealed class ExpiryAndRevocationTests : IClassFixture<WebApplicationFacto
     private readonly Tenant _tenant = new(Guid.NewGuid(), "a", "A", "UTC");
     private readonly Guid _organizer = Guid.NewGuid();
     private readonly Guid _member = Guid.NewGuid();
+    private readonly Guid _committeeId;
     private readonly HttpClient _client;
 
     public ExpiryAndRevocationTests(WebApplicationFactory<Program> factory)
@@ -52,6 +53,7 @@ public sealed class ExpiryAndRevocationTests : IClassFixture<WebApplicationFacto
         var members = app.Services.GetRequiredService<InMemoryMembershipStore>();
         members.Add(new Membership(_tenant.Id, _organizer, [Roles.MeetingOrganizer]));
         members.Add(new Membership(_tenant.Id, _member, [Roles.Participant]));
+        _committeeId = MeetingTestData.AddCommittee(app.Services, _tenant, _organizer);
         _client = app.CreateClient(new() { AllowAutoRedirect = false });
     }
 
@@ -82,7 +84,7 @@ public sealed class ExpiryAndRevocationTests : IClassFixture<WebApplicationFacto
     private async Task<MeetingDto> Meeting(DateTimeOffset? start = null)
     {
         var s = start ?? _start;
-        var response = await Send(HttpMethod.Post, "/api/v1/meetings", _organizer, new { title = "x", mode = "Online", start = s, end = s.AddHours(1), allowConflicts = true });
+        var response = await Send(HttpMethod.Post, "/api/v1/meetings", _organizer, new { title = "x", mode = "Online", start = s, end = s.AddHours(1), allowConflicts = true, committeeId = _committeeId });
         return (await response.Content.ReadFromJsonAsync<MeetingDto>(Json))!;
     }
 

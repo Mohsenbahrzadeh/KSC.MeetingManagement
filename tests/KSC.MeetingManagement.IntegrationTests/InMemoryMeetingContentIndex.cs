@@ -7,6 +7,7 @@ internal sealed class InMemoryMeetingContentIndex : IMeetingContentIndex
 {
     private readonly Dictionary<Guid, long> _generations = [];
     private readonly HashSet<Guid> _readyTenants = [];
+    public IReadOnlySet<Guid>? LastVisibleMeetingIds { get; private set; }
 
     public bool IsTenantReady(Guid tenantId) => _readyTenants.Contains(tenantId);
 
@@ -20,8 +21,11 @@ internal sealed class InMemoryMeetingContentIndex : IMeetingContentIndex
 
     public Task ReplaceMeetingsAsync(Guid tenantId, IReadOnlyCollection<Guid> meetingIds, IReadOnlyCollection<MeetingSearchDocument> documents, CancellationToken cancellationToken) => Task.CompletedTask;
 
-    public Task<MeetingSearchResult> SearchAsync(Guid tenantId, IReadOnlySet<Guid>? visibleMeetingIds, string text, int skip, int take, CancellationToken cancellationToken) =>
-        Task.FromResult(new MeetingSearchResult(0, []));
+    public Task<MeetingSearchResult> SearchAsync(Guid tenantId, IReadOnlySet<Guid>? visibleMeetingIds, string text, int skip, int take, CancellationToken cancellationToken)
+    {
+        LastVisibleMeetingIds = visibleMeetingIds;
+        return Task.FromResult(new MeetingSearchResult(0, []));
+    }
 
     public Task RebuildTenantAsync(Guid tenantId, IReadOnlyCollection<MeetingSearchDocument> documents, CancellationToken cancellationToken)
     {

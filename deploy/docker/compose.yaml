@@ -1,0 +1,82 @@
+name: ksc-meeting-demo
+
+services:
+  db:
+    image: postgres:17.6
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ksc_meeting
+      POSTGRES_USER: ksc_app
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?run install.ps1 first}
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ksc_app -d ksc_meeting"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+    networks: [ksc]
+
+  livekit:
+    image: livekit/livekit-server:v1.13.11
+    command: ["--config", "/etc/livekit.yaml"]
+    restart: unless-stopped
+    volumes:
+      - ./livekit.yaml:/etc/livekit.yaml:ro
+    ports:
+      - "127.0.0.1:7880:7880/tcp"
+      - "127.0.0.1:7881:7881/tcp"
+      - "127.0.0.1:50000-50100:50000-50100/udp"
+    networks: [ksc]
+
+  api:
+    build:
+      context: ../..
+      dockerfile: deploy/docker/Dockerfile.api
+    restart: unless-stopped
+    environment:
+      ASPNETCORE_ENVIRONMENT: Production
+      ASPNETCORE_URLS: http://+:8080
+      ConnectionStrings__Default: Host=db;Port=5432;Database=ksc_meeting;Username=ksc_app;Password=${POSTGRES_PASSWORD}
+      Auth__SigningKey: ${AUTH_SIGNING_KEY:?run install.ps1 first}
+      Setup__Token: ${SETUP_TOKEN:-}
+      Database__ApplyMigrations: "true"
+      Media__ServerUrl: ws://localhost:7880
+      Media__ApiUrl: http://livekit:7880
+      Media__ApiKey: ${LIVEKIT_API_KEY:?run install.ps1 first}
+      Media__ApiSecret: ${LIVEKIT_API_SECRET:?run install.ps1 first}
+      Cors__AllowedOrigins: http://localhost:5272
+      Storage__Root: /app/App_Data/files
+      Search__IndexPath: /app/App_Data/lucene
+    ports:
+      - "127.0.0.1:5227:8080/tcp"
+    volumes:
+      - app-data:/app/App_Data
+    depends_on:
+      db:
+        condition: service_healthy
+      livekit:
+        condition: service_started
+    networks: [ksc]
+
+  web:
+    build:
+      context: ../..
+      dockerfile: deploy/docker/Dockerfile.web
+    restart: unless-stopped
+    environment:
+      ASPNETCORE_ENVIRONMENT: Production
+      ASPNETCORE_URLS: http://+:8080
+      Api__BaseUrl: http://api:8080/
+    ports:
+      - "127.0.0.1:5272:8080/tcp"
+    depends_on: [api]
+    networks: [ksc]
+
+networks:
+  ksc:
+    driver: bridge
+
+volumes:
+  postgres-data:
+  app-data:
