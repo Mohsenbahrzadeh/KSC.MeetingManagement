@@ -149,6 +149,7 @@ public sealed class MeetingsApiTests : IClassFixture<WebApplicationFactory<Progr
     public async Task Only_committee_officers_can_edit_committee_meeting_and_tenant_admin_must_belong_to_committee()
     {
         var committeeId = await CreateCommitteeWithSecretary();
+        var outsideCommitteeId = await CreateCommitteeWithSecretary();
         var created = await Send(HttpMethod.Post, "/api/v1/meetings", _tenantA, _committeeSecretary,
             NewMeeting(title: "Planning committee", committeeId: committeeId));
         var meeting = await created.Content.ReadFromJsonAsync<MeetingDto>(Json);
@@ -157,7 +158,7 @@ public sealed class MeetingsApiTests : IClassFixture<WebApplicationFactory<Progr
         var unrelatedOrganizer = await Send(HttpMethod.Put, $"/api/v1/meetings/{meeting.Id}", _tenantA, _organizerA, updateBody);
         var chair = await Send(HttpMethod.Put, $"/api/v1/meetings/{meeting.Id}", _tenantA, _committeeSecretary, updateBody);
         var outsideAdmin = await Send(HttpMethod.Put, $"/api/v1/meetings/{meeting.Id}", _tenantA, _adminA,
-            new { expectedVersion = meeting.Version + 1, title = "Admin update", mode = "Online", committeeId });
+            new { expectedVersion = meeting.Version + 1, title = "Admin update", mode = "Online", committeeId = outsideCommitteeId });
 
         Assert.Equal(HttpStatusCode.Forbidden, unrelatedOrganizer.StatusCode);
         Assert.Equal(HttpStatusCode.OK, chair.StatusCode);

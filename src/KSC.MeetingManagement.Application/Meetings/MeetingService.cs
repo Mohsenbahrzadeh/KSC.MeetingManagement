@@ -276,7 +276,7 @@ public sealed class MeetingService(
         if (committee is not { IsActive: true } || committeeMember is null
             || (!IsTenantAdmin(membership) && committeeMember.Role is not (CommitteeRole.Chair or CommitteeRole.Secretary)))
         {
-            throw new UnauthorizedAccessException("Only a committee chair/secretary or an organization administrator who belongs to the committee may manage this meeting.");
+            throw new UnauthorizedAccessException("Only the committee's chair/secretary or an organization administrator may manage this meeting.");
         }
     }
 
